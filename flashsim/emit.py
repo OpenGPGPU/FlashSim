@@ -3978,6 +3978,14 @@ def _chunk_commit_switch(cls: str, body: str) -> str | None:
     prologue = method.split(marker, 1)[0]
     state = {"_pg", "_pg_gen", "_bst", "_bep", "_h_need", "_h_any",
              "_h_words", "_p_need", "_p_any", "_p_words", "_chg"}
+    words = re.compile(r"\w+")
+
+    def qualify(match: re.Match[str]) -> str:
+        identifier = match[0]
+        if identifier == name or identifier == next_name or identifier in state:
+            return "d->" + identifier
+        return identifier
+
     converted: list[str] = []
     for index, match in enumerate(cases):
         if int(match[1]) != index:
@@ -3997,9 +4005,10 @@ def _chunk_commit_switch(cls: str, body: str) -> str | None:
             return None
         # Free helpers keep the DUT header and every unrelated shard stable.
         # These are exactly the data members used by emitted commit cases.
-        members = state | {name, name + "__n"}
-        pattern = r"\b(" + "|".join(map(re.escape, sorted(members))) + r")\b"
-        case = re.sub(pattern, r"d->\1", match[0])
+        next_name = name + "__n"
+        # Each case has a different member name. Use one token matcher for
+        # all cases so large switches do not repeatedly compile patterns.
+        case = words.sub(qualify, match[0])
         converted.append(case + "\n")
     size = _COMMIT_CHUNK_CASES
     count = (len(cases) + size - 1) // size
