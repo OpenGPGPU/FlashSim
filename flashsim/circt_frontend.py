@@ -961,33 +961,41 @@ def _rename_expr(expr: Expr, rename: dict[str, str], memo=None) -> Expr:
             raise ValueError("expression memo contains a foreign identity")
         return cached[1]
     active = set()
-    stack = [(expr, None)]
+    stack = [(expr, None, None, False)]
     while stack:
-        node, children = stack.pop()
+        node, mapped, pending, changed = stack.pop()
         key = id(node)
-        if (cached := memo.get(key)) is not None:
-            if cached[0] is not node:
-                raise ValueError("expression memo contains a foreign identity")
-            continue
-        if children is None:
-            children = _expr_children(node)
-            composites = [child for child in children if not isinstance(child, _LEAF_EXPR_TYPES)]
-            if composites:
+        if mapped is None:
+            if (cached := memo.get(key)) is not None:
+                if cached[0] is not node:
+                    raise ValueError("expression memo contains a foreign identity")
+                continue
+            # Resolve terminal operands when they are first seen. Only the
+            # composite operand positions need work on the return visit.
+            mapped = []
+            pending = []
+            for child in _expr_children(node):
+                if isinstance(child, _LEAF_EXPR_TYPES):
+                    renamed = _rename_leaf(child, rename, names)
+                    changed = changed or renamed is not child
+                else:
+                    pending.append(len(mapped))
+                    renamed = child
+                mapped.append(renamed)
+            if pending:
                 if key in active:
                     raise ValueError("cyclic expression graph")
                 active.add(key)
-                stack.append((node, children))
-                stack.extend((child, None) for child in reversed(composites))
+                stack.append((node, mapped, pending, changed))
+                stack.extend((mapped[index], None, None, False) for index in reversed(pending))
                 continue
         else:
             active.remove(key)
-        mapped: list[Expr] = []
-        changed = False
-        for child in children:
-            renamed = (_rename_leaf(child, rename, names) if isinstance(child, _LEAF_EXPR_TYPES)
-                       else memo[id(child)][1])
-            mapped.append(renamed)
-            changed = changed or renamed is not child
+            for index in pending:
+                child = mapped[index]
+                renamed = memo[id(child)][1]
+                mapped[index] = renamed
+                changed = changed or renamed is not child
         rebuilt = _rebuild_expr(node, tuple(mapped)) if changed else node
         if isinstance(rebuilt, MemRead):
             rebuilt = MemRead(rename.get(rebuilt.mem, rebuilt.mem), rebuilt.addr)
