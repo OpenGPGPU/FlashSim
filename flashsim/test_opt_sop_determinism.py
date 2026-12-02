@@ -88,6 +88,33 @@ def test_sop_varied_term_sizes_preserve_truth_tables():
             assert value(original, bits) == value(optimized, bits)
 
 
+def test_large_sop_rechecks_reduced_terms_for_complements():
+    from flashsim import opt
+    from flashsim.ir import BinOp, Id, Signal, UnaryOp
+
+    a, b, c, d, e = map(Id, 'abcde')
+    unrelated = [BinOp('&', Id(f'x{i}'), Id(f'y{i}')) for i in range(65)]
+    ab = BinOp('&', a, b)
+    terms = unrelated + [
+        BinOp('&', ab, c),
+        BinOp('&', ab, UnaryOp('!', c)),
+        BinOp('&', a, UnaryOp('!', b)),
+        BinOp('&', d, e),
+        BinOp('&', d, UnaryOp('!', e)),
+        d,
+    ]
+    original = opt._or_chain(terms)
+    names = list('abcde') + [f'{axis}{i}' for axis in 'xy' for i in range(65)]
+    signals = {name: Signal(name, 1, 'input') for name in names}
+    signals['out'] = Signal('out', 1, 'output')
+
+    optimized = opt._merge_sop_terms({'out': original}, signals)['out']
+    parts = opt._flatten_op_limited(optimized, '|', opt._SOP_TERMS_MAX)
+    assert parts is not None
+    assert len(parts) == len(unrelated) + 2
+    assert set(parts) == {*unrelated, a, d}
+
+
 def test_sop_visits_dependencies_through_non_candidates(monkeypatch):
     from flashsim import opt
     from flashsim.ir import BinOp, Concat, Id, Signal, UnaryOp
