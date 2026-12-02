@@ -153,3 +153,36 @@ def test_sop_feedback_preserves_the_original_root_order():
         'b': BinOp('|', BinOp('&', a, h), BinOp('&', a, UnaryOp('!', h))),
     }
     assert opt._merge_sop_terms(assigns, signals) == {'root': b, 'a': b, 'b': b}
+
+
+def test_sop_rechecks_opacity_for_cached_conjunctions():
+    from flashsim import opt
+    from flashsim.ir import BinOp, Id, Signal, UnaryOp
+
+    a, b, g, root = map(Id, ['a', 'b', 'g', 'root'])
+    signals = {name: Signal(name, 1, 'wire') for name in ['a', 'b', 'g', 'root', 'out']}
+    assigns = {
+        'root': BinOp('&', a, b),
+        'out': BinOp('|', BinOp('&', root, g), BinOp('&', UnaryOp('!', root), g)),
+    }
+    assert opt._merge_sop_terms(assigns, signals)['out'] == g
+
+
+def test_sop_resolves_shared_atoms_again_after_a_root_changes():
+    from flashsim import opt
+    from flashsim.ir import BinOp, Id, Signal, UnaryOp
+
+    a, g, h, root, first = map(Id, ['a', 'g', 'h', 'root', 'first'])
+    signals = {name: Signal(name, 1, 'wire') for name in ['a', 'g', 'h', 'root', 'first', 'later']}
+    # The feedback makes "first" visit the same root reference before its
+    # binding is simplified. "later" must use the new binding.
+    assigns = {
+        'root': opt._or_chain([
+            BinOp('&', a, h),
+            BinOp('&', a, UnaryOp('!', h)),
+            BinOp('&', first, UnaryOp('!', first)),
+        ]),
+        'first': BinOp('|', BinOp('&', root, g), BinOp('&', root, UnaryOp('!', g))),
+        'later': BinOp('|', BinOp('&', root, g), BinOp('&', a, UnaryOp('!', g))),
+    }
+    assert opt._merge_sop_terms(assigns, signals) == {'root': a, 'first': root, 'later': a}

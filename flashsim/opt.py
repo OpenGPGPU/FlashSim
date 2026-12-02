@@ -1777,6 +1777,7 @@ _FLATTEN_ELSE_MAX = int(os.environ.get("FLASHSIM_FLATTEN_ELSE_MAX", "4"))
 _MERGE_SOP = os.environ.get("FLASHSIM_MERGE_SOP", "1") != "0"
 _SOP_TERMS_MAX = 256
 _SOP_LITS_MAX = 64
+_SOP_ATOM_CACHE_MAX = 4096
 _SOP_FALSE = frozenset([("<false>", True)])
 
 
@@ -1875,7 +1876,7 @@ def _merge_sop_terms(
             e, pol = n, not pol
         return e, pol
 
-    def is_and(e: Expr) -> Expr | None:
+    def is_and(e: Expr) -> BinOp | None:
         if isinstance(e, BinOp) and e.op == "&":
             return e
         if isinstance(e, Id) and e.name in assigns:
@@ -1884,13 +1885,27 @@ def _merge_sop_terms(
                 return inner
         return None
 
-    def term_lits(e: Expr, opaque: set[Expr]) -> frozenset | None:
+    def term_lits(
+        e: Expr,
+        opaque: set[Expr],
+        atoms: dict[int, tuple[Expr, bool, BinOp | None]],
+    ) -> frozenset | None:
         lits: set[tuple[Expr, bool]] = set()
         stack = [e]
         while stack:
-            k, pol = atom(stack.pop())
-            conj = is_and(k) if pol and k not in opaque else None
-            if conj is not None and bit(conj.a) and bit(conj.b):
+            node = stack.pop()
+            key = id(node)
+            normalized = atoms.get(key)
+            if normalized is None:
+                k, pol = atom(node)
+                conj = is_and(k) if pol else None
+                if conj is not None and not (bit(conj.a) and bit(conj.b)):
+                    conj = None
+                if len(atoms) < _SOP_ATOM_CACHE_MAX:
+                    atoms[key] = k, pol, conj
+            else:
+                k, pol, conj = normalized
+            if conj is not None and k not in opaque:
                 stack.append(conj.b)
                 stack.append(conj.a)
                 continue
@@ -2055,11 +2070,14 @@ def _merge_sop_terms(
         if parts is None or len(parts) < 2 or not all(bit(p) for p in parts):
             continue
         opaque: set[Expr] = set()
+        # Source nodes stay live and their bindings stay fixed within one root.
+        # Opacity can grow between scans, so check it separately for each visit.
+        atoms: dict[int, tuple[Expr, bool, BinOp | None]] = {}
         terms: list[frozenset] | None = None
         for _ in range(4):
             terms = []
             for p in parts:
-                t = term_lits(p, opaque)
+                t = term_lits(p, opaque, atoms)
                 if t is None:
                     terms = None
                     break
