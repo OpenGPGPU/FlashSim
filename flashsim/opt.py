@@ -967,7 +967,7 @@ def _slice_src(
     if fuel <= 0 or width <= 0 or low < 0:
         return None
     is_id = isinstance(src, Id)
-    source_width = None
+    binding = None
     if is_id:
         try:
             source_width = sigs[src.name].width
@@ -976,10 +976,13 @@ def _slice_src(
                 memo.unknown_widths += 1
             return None
         # Returning the current Id or a failed bound query needs no recursive
-        # cache entry. Keep the width for partial slices through assignments.
+        # cache entry or binding lookup.
         if low == 0 and width == source_width:
             return src
-        if low + width > source_width or src.name not in assigns or src.name in seen:
+        if low + width > source_width or src.name in seen:
+            return None
+        binding = assigns.get(src.name)
+        if binding is None:
             return None
     seen = frozenset(seen)
     if width_cache is None:
@@ -999,7 +1002,7 @@ def _slice_src(
     unknown_widths = memo.unknown_widths
     result = _slice_src_uncached(
         src, low, width, assigns, sigs, uses, fresh, cache, seen,
-        fuel, width_cache, memo, source_width
+        fuel, width_cache, memo, binding
     )
     final_epoch = len(fresh)
     if memo.epoch != final_epoch:
@@ -1026,7 +1029,7 @@ def _slice_src_uncached(
     fuel: int,
     width_cache: dict[int, tuple[Expr, int]],
     memo: _SliceMemo,
-    src_w: int | None = None,
+    binding: Expr | None = None,
 ) -> Expr | None:
     """Narrow `src[low +: width]` onto the operands that actually feed it.
 
@@ -1034,16 +1037,62 @@ def _slice_src_uncached(
     must not keep the other half in its leaf set. Returns None when the
     slice cannot be made smaller without copying a large shared tree.
     """
-    if src_w is None:
-        try:
-            src_w = _slice_width(src, sigs, width_cache)
-        except (KeyError, TypeError):
-            memo.unknown_widths += 1
+    if binding is not None:
+        # The caller checked this identifier's width and recursion context.
+        name = src.name
+        key = (name, low, width)
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        sliced = _slice_src(
+            binding, low, width, assigns, sigs, uses, fresh, cache,
+            seen | {name}, fuel - 1, width_cache, memo
+        )
+        if sliced is None:
             return None
-        if low + width > src_w:
+        if (
+            isinstance(sliced, Extract)
+            and isinstance(sliced.a, Id)
+            and sliced.a.name == name
+            and sliced.low == low
+            and sliced.width == width
+        ):
             return None
-        if low == 0 and width == src_w:
-            return src
+        # A single reference or constant fits the inline budget immediately.
+        if isinstance(sliced, (Const, Id)):
+            return sliced
+        # A compare is cheaper than the wide value it came from even when
+        # the leaf set is unchanged (one-hot `bits(1 << i, k)`).
+        cheaper = isinstance(sliced, BinOp) and sliced.op in CMP_OPS
+        if (
+            not cheaper
+            and memo.costs.node_count(sliced) >= memo.costs.node_count(binding)
+            and memo.costs.leaf_set(sliced) == memo.costs.leaf_set(binding)
+        ):
+            return None
+        if uses.get(name, 0) <= 1 or memo.costs.fits_inline(sliced):
+            return sliced
+        slice_name = f"{name}__b{low}_{width}"
+        suffix = 0
+        while slice_name in assigns or slice_name in fresh or slice_name in sigs:
+            suffix += 1
+            slice_name = f"{name}__b{low}_{width}_{suffix}"
+        fresh[slice_name] = sliced
+        # Subsequent narrowing and reassociation ask for widths before the
+        # final signal table is built. The slice's width is already known.
+        sigs[slice_name] = Signal(slice_name, width, "wire")
+        ref = Id(slice_name)
+        cache[key] = ref
+        return ref
+    try:
+        src_w = _slice_width(src, sigs, width_cache)
+    except (KeyError, TypeError):
+        memo.unknown_widths += 1
+        return None
+    if low + width > src_w:
+        return None
+    if low == 0 and width == src_w:
+        return src
     if isinstance(src, Const):
         mask = (1 << width) - 1
         return Const((src.value >> low) & mask, width)
@@ -1137,51 +1186,6 @@ def _slice_src_uncached(
         if right is not None and memo.costs.fits_inline(left, right):
             return Ternary(src.cond, left, right)
         return None
-    if isinstance(src, Id) and src.name in assigns and src.name not in seen:
-        key = (src.name, low, width)
-        hit = cache.get(key)
-        if hit is not None:
-            return hit
-        sliced = _slice_src(
-            assigns[src.name], low, width, assigns, sigs, uses, fresh, cache,
-            seen | {src.name}, fuel - 1, width_cache, memo
-        )
-        if sliced is None:
-            return None
-        if (
-            isinstance(sliced, Extract)
-            and isinstance(sliced.a, Id)
-            and sliced.a.name == src.name
-            and sliced.low == low
-            and sliced.width == width
-        ):
-            return None
-        original = assigns[src.name]
-        # A compare or a constant is cheaper than the wide value it came from
-        # even when the leaf set is unchanged (one-hot `bits(1 << i, k)`).
-        cheaper = isinstance(sliced, (Const, Id)) or (
-            isinstance(sliced, BinOp) and sliced.op in CMP_OPS
-        )
-        if (
-            not cheaper
-            and memo.costs.node_count(sliced) >= memo.costs.node_count(original)
-            and memo.costs.leaf_set(sliced) == memo.costs.leaf_set(original)
-        ):
-            return None
-        if memo.costs.fits_inline(sliced) or uses.get(src.name, 0) <= 1:
-            return sliced
-        name = f"{src.name}__b{low}_{width}"
-        suffix = 0
-        while name in assigns or name in fresh or name in sigs:
-            suffix += 1
-            name = f"{src.name}__b{low}_{width}_{suffix}"
-        fresh[name] = sliced
-        # Subsequent narrowing and reassociation ask for widths before the
-        # final signal table is built. The slice's width is already known.
-        sigs[name] = Signal(name, width, "wire")
-        ref = Id(name)
-        cache[key] = ref
-        return ref
     return None
 
 
