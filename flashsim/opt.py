@@ -1935,8 +1935,32 @@ def _merge_sop_terms(
         # Keep the exhaustive absorption pass for small cones, where it is
         # cheap and catches the more general subset case.
         if len(terms) > 64:
-            # Each merge restarts the ordered search. Reuse the literal order
-            # for unchanged terms, with a cache scoped to this cone.
+            # Complementary terms have the same atoms. Give each support its
+            # own bit positions so a polarity lookup stays within 64 bits
+            # even if unrelated terms use thousands of distinct atoms.
+            # term_lits has already excluded contradictory polarities.
+            groups: dict[frozenset[Expr], tuple[dict[Expr, int], dict[int, frozenset]]] = {}
+            term_index: dict[frozenset, tuple[dict[Expr, int], dict[int, frozenset], int]] = {}
+
+            def index_term(term: frozenset) -> None:
+                support = frozenset(atom for atom, _ in term)
+                group = groups.get(support)
+                if group is None:
+                    group = ({atom: 1 << i for i, atom in enumerate(support)}, {})
+                    groups[support] = group
+                atom_bits, terms_by_mask = group
+                mask = 0
+                for atom, positive in term:
+                    if positive:
+                        mask |= atom_bits[atom]
+                terms_by_mask[mask] = term
+                term_index[term] = atom_bits, terms_by_mask, mask
+
+            for term in terms:
+                index_term(term)
+
+            # Each merge restarts the same canonical search. The mask index
+            # supplies membership without choosing the order of reductions.
             @lru_cache(maxsize=_SOP_TERMS_MAX)
             def ordered_literals(term: frozenset[tuple[Expr, bool]]) -> list[tuple[Expr, bool]]:
                 return sorted(term, key=literal_key)
@@ -1945,14 +1969,21 @@ def _merge_sop_terms(
                 merged = False
                 snapshot = sorted(terms, key=cached_term_key)
                 for t in snapshot:
-                    if t not in terms:
+                    atom_bits, terms_by_mask, mask = term_index[t]
+                    if len(terms_by_mask) < 2:
                         continue
-                    for k, pol in ordered_literals(t):
-                        candidate = (t - {(k, pol)}) | {(k, not pol)}
-                        if candidate in terms:
-                            terms.discard(t)
-                            terms.discard(candidate)
-                            terms.add(t - {(k, pol)})
+                    for atom, positive in ordered_literals(t):
+                        complement = mask ^ atom_bits[atom]
+                        candidate = terms_by_mask.get(complement)
+                        if candidate is not None:
+                            del terms_by_mask[mask], terms_by_mask[complement]
+                            del term_index[t], term_index[candidate]
+                            terms.remove(t)
+                            terms.remove(candidate)
+                            reduced = t - {(atom, positive)}
+                            if reduced not in terms:
+                                terms.add(reduced)
+                                index_term(reduced)
                             merged = True
                             break
                     if merged:
