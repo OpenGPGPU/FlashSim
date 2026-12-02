@@ -15,10 +15,12 @@ from __future__ import annotations
 import os
 import re
 import sys
+from bisect import insort
 from collections import ChainMap, Counter, deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import fields
 from functools import lru_cache
+from operator import itemgetter
 from flashsim.phase_timing import phase, timed_phase
 
 from flashsim.ir import (
@@ -2009,35 +2011,45 @@ def _merge_sop_terms(
                         break
                 if not merged:
                     return terms
+        # Each reduction deletes at most two terms and introduces at most one.
+        # Keep the other terms in canonical order across the restarted scan.
+        def small_entry(term):
+            return len(term), cached_term_key(term), term
+
+        small_key = itemgetter(0, 1)
+        by_size = sorted(map(small_entry, terms), key=small_key)
         changed = True
         while changed:
             changed = False
-            by_size = [(len(t), t) for t in sorted(terms, key=lambda t: (len(t), cached_term_key(t)))]
-            for t_size, t in by_size:
-                if t not in terms:
-                    continue
-                for s_size, s in by_size:
+            for t_index, (t_size, _, t) in enumerate(by_size):
+                for s_entry in by_size:
+                    s_size, _, s = s_entry
                     # Later terms cannot be subsets or one-literal reductions
                     # once their size exceeds this term's size.
                     if s_size > t_size:
                         break
-                    if s is t or s not in terms:
+                    if s is t:
                         continue
-                    if s <= t:
-                        terms.discard(t)
-                        changed = True
-                        break
-                    diff = s - t
-                    if len(diff) == 1:
+                    reduced = None
+                    if not s <= t:
+                        diff = s - t
+                        if len(diff) != 1:
+                            continue
                         (k, pol), = diff
-                        if (k, not pol) in t:
-                            nt = t - {(k, not pol)}
-                            terms.discard(t)
-                            if s_size == t_size:
-                                terms.discard(s)
-                            terms.add(nt)
-                            changed = True
-                            break
+                        if (k, not pol) not in t:
+                            continue
+                        reduced = t - {(k, not pol)}
+                    terms.remove(t)
+                    del by_size[t_index]
+                    if reduced is not None:
+                        if s_size == t_size:
+                            terms.remove(s)
+                            by_size.remove(s_entry)
+                        if reduced not in terms:
+                            terms.add(reduced)
+                            insort(by_size, small_entry(reduced), key=small_key)
+                    changed = True
+                    break
                 if changed:
                     break
         return terms
