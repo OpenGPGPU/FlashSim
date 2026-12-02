@@ -260,9 +260,15 @@ def expr_ids(expr: Expr, *, ordered: bool = True) -> set[str]:
         if key in seen:
             continue
         seen.add(key)
-        if isinstance(node, MemRead):
+        if isinstance(node, BinOp):
+            # Append in child order without building a temporary pair.
+            stack.append(node.a)
+            stack.append(node.b)
+        elif isinstance(node, MemRead):
             names.add(node.mem)
-        stack.extend(_expr_children(node))
+            stack.append(node.addr)
+        else:
+            stack.extend(_expr_children(node))
     return names
 
 
