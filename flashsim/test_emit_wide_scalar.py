@@ -4,10 +4,20 @@ import subprocess
 
 import pytest
 
-from flashsim.emit import emit_cpp
+from flashsim.emit import _needs_limb_emit, emit_cpp
 from flashsim.ir import (
-    AlwaysFF, ArrayGet, ArrayInject, ArrayZeros, Assign, BinOp, Concat, Const, Id,
+    AlwaysFF, ArrayGet, ArrayInject, ArrayZeros, Assign, BinOp, Concat, Const, Extract, Id,
     MemRead, Module, Signal, Ternary)
+
+
+def test_known_narrow_result_still_checks_wider_inner_operands():
+    sigs = {name: Signal(name, width, 'input') for name, width in [('bit', 1), ('wide', 256)]}
+    bit, wide = Id('bit'), Id('wide')
+    wide_compare = BinOp('==', wide, wide)
+    for operand in (wide_compare, BinOp('>>', bit, wide),
+                    Extract(BinOp('+', wide, wide), 0, 1),
+                    Ternary(bit, bit, wide_compare)):
+        assert _needs_limb_emit(BinOp('&', bit, operand), sigs)
 
 
 @pytest.mark.parametrize("compare_width", [32, 256])

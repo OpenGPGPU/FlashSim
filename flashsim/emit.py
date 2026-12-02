@@ -4913,7 +4913,7 @@ def _ternary_nesting(expr: Expr) -> int:
     return n
 
 
-def _needs_limb_emit(expr: Expr, sigs: dict[str, Signal]) -> bool:
+def _needs_limb_emit(expr: Expr, sigs: dict[str, Signal], *, known_narrow: bool = False) -> bool:
     """True when emit_expr would apply C operators to limb arrays or deep muxes."""
     if isinstance(expr, Const):
         return False
@@ -4922,24 +4922,27 @@ def _needs_limb_emit(expr: Expr, sigs: dict[str, Signal]) -> bool:
     if isinstance(expr, Extract):
         if isinstance(expr.a, Id) and expr.a.name in sigs and is_wide(sigs[expr.a.name].width):
             return False
-        return _expr_width(expr.a, sigs) >= 128 or _needs_limb_emit(expr.a, sigs)
+        return _expr_width(expr.a, sigs) >= 128 or _needs_limb_emit(expr.a, sigs, known_narrow=True)
     if isinstance(expr, Concat):
-        total = sum(_expr_width(part, sigs) for part in expr.parts)
-        if total >= 128:
+        if not known_narrow and sum(_expr_width(part, sigs) for part in expr.parts) >= 128:
             return True
-        return any(_needs_limb_emit(part, sigs) for part in expr.parts)
+        return any(_needs_limb_emit(part, sigs, known_narrow=True) for part in expr.parts)
     if isinstance(expr, UnaryOp):
-        return _expr_width(expr.a, sigs) >= 128 or _needs_limb_emit(expr.a, sigs)
+        return ((not known_narrow and _expr_width(expr.a, sigs) >= 128)
+                or _needs_limb_emit(expr.a, sigs, known_narrow=True))
     if isinstance(expr, BinOp):
-        if _expr_width(expr.a, sigs) >= 128 or _expr_width(expr.b, sigs) >= 128:
+        # Comparisons and shifts can have operands wider than their result.
+        operands_narrow = known_narrow and expr.op not in CMP_OPS and expr.op not in {'<<', '>>'}
+        if not operands_narrow and (_expr_width(expr.a, sigs) >= 128 or _expr_width(expr.b, sigs) >= 128):
             return True
-        return _needs_limb_emit(expr.a, sigs) or _needs_limb_emit(expr.b, sigs)
+        return (_needs_limb_emit(expr.a, sigs, known_narrow=True)
+                or _needs_limb_emit(expr.b, sigs, known_narrow=True))
     if isinstance(expr, Ternary):
         if _ternary_nesting(expr) > 8:
             return True
         return (
             _needs_limb_emit(expr.cond, sigs)
-            or _needs_limb_emit(expr.a, sigs)
+            or _needs_limb_emit(expr.a, sigs, known_narrow=known_narrow)
             or _needs_limb_emit(expr.b, sigs)
         )
     if isinstance(expr, ArrayGet):
