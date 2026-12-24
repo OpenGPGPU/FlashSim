@@ -95,11 +95,49 @@ class Plan:
         return core
 
 
-def render(root: Path, output: Path, minimum: int = 200000) -> None:
+def isolate(core: str, cls: str) -> tuple[str, str]:
+    """Separate the two schedule-dependent methods before instrumentation.
+
+    Only operate on a pristine split shard. The splitter puts each method's
+    final brace in column zero and indents the complete body. No class edits,
+    extra calls or preprocessor defines are needed in either translation unit.
+    """
+    include = '#include "dut.h"\n'
+    if not core.startswith(include):
+        raise ValueError("expected a split DUT shard")
+    hot = [include, "\n"]
+    for name in ("tick_nba", "_mem_prepare"):
+        signature = f"void {cls}::{name}() {{\n"
+        if name == "_mem_prepare" and signature not in core:
+            continue
+        if core.count(signature) != 1:
+            raise ValueError("expected one outlined " + name)
+        begin = core.index(signature)
+        end = core.find("\n}\n", begin)
+        if end == -1 or "\nvoid " in core[begin:end]:
+            raise ValueError("unterminated split method " + name)
+        end += 3
+        hot.extend([core[begin:end], "\n"])
+        core = core[:begin] + core[end:]
+    return "".join(hot), core
+
+
+def render(root: Path, output: Path, minimum: int = 200000, *, rest: Path | None = None) -> None:
+    for path in (output, rest):
+        if path is not None and path.parent.resolve() == root.resolve() and path.match("dut_*.cpp"):
+            raise ValueError("write replacement shards outside the input model")
+    if rest is not None and (rest.exists() or rest.resolve() == output.resolve()):
+        raise FileExistsError(rest)
     plan = Plan.load(root)
-    core = plan.render((root / "dut_0.cpp").read_text(), dispatch.options(), minimum)
+    core = (root / "dut_0.cpp").read_text()
+    if rest is not None:
+        core, stable = isolate(core, plan.cls)
+    updated = plan.render(core, dispatch.options(), minimum)
     with output.open("x") as f:
-        f.write(core)
+        if rest is not None:
+            with rest.open("x") as stream:
+                stream.write(stable)
+        f.write(updated)
 
 
 if __name__ == "__main__":
@@ -107,5 +145,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path, help="original split model with dut.dispatch.json")
     parser.add_argument("output", type=Path, help="new dispatch translation unit")
     parser.add_argument("--minimum", type=int, default=200000, help="minimum slot visits in profile mode")
+    parser.add_argument("--rest", type=Path, help="move unchanged methods to this new source")
     args = parser.parse_args()
-    render(args.root, args.output, args.minimum)
+    render(args.root, args.output, args.minimum, rest=args.rest)

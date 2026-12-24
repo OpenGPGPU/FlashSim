@@ -7,7 +7,7 @@ import pytest
 
 from flashsim import dispatch, emit
 from flashsim.compile import compile_file
-from flashsim.dispatch_plan import Plan, render
+from flashsim.dispatch_plan import Plan, isolate, render
 from flashsim.test_dispatch import circuit
 from flashsim.test_hold_filter import bank
 
@@ -28,9 +28,10 @@ def test_ready_and_hold_plan(tmp_path, monkeypatch):
 
     monkeypatch.setenv("FLASHSIM_DISPATCH_PROFILE", "1")
     profile = tmp_path / "profile.cpp"
-    render(tmp_path, profile, minimum=1)
+    rest = tmp_path / "rest.cpp"
+    render(tmp_path, profile, minimum=1, rest=rest)
     exe = tmp_path / "prof"
-    subprocess.run(["c++", "-std=c++17", "-O1", profile,
+    subprocess.run(["c++", "-std=c++17", "-O1", profile, rest,
                     *(tmp_path / k for k, _ in shards if k != "dut_0.cpp"),
                     "-x", "c++", "-", "-o", exe], check=True, cwd=tmp_path, text=True,
                    input='#include "dut.h"\nint main(){ ReadyDut d{}; d.reset=1; d.tick(); }\n')
@@ -44,8 +45,18 @@ def test_ready_and_hold_plan(tmp_path, monkeypatch):
     render(tmp_path, out)
     hh, native = emit.emit_split_cpp(circuit(145), 4)
     assert hh == header and dict(native) == dict(dict(shards), **{"dut_0.cpp": out.read_text()})
+    split = tmp_path / "timed.cpp"
+    render(tmp_path, split, rest=tmp_path / "timed-rest.cpp")
+    assert isolate(dict(native)["dut_0.cpp"], "ReadyDut") == (split.read_text(), rest.read_text())
+    assert (tmp_path / "timed-rest.cpp").read_bytes() == rest.read_bytes()
     with pytest.raises(FileExistsError):
         render(tmp_path, out)
+    conflict = tmp_path / "conflict.cpp"
+    with pytest.raises(FileExistsError):
+        render(tmp_path, conflict, rest=rest)
+    assert not conflict.exists()
+    with pytest.raises(ValueError, match="outside"):
+        render(tmp_path, tmp_path / "dut_more.cpp")
     monkeypatch.setenv("FLASHSIM_PASS_WORDS", "2")
     with pytest.raises(ValueError, match="complete words"):
         render(tmp_path, tmp_path / "wrong.cpp")
@@ -93,3 +104,22 @@ endmodule
     monkeypatch.delenv("FLASHSIM_DISPATCH_PLAN")
     compile_file(source, header, frontend="native", split=2)
     assert not (tmp_path / "dut.dispatch.json").exists()
+
+
+def test_partition_with_packed_ports():
+    prefix = '#include "dut.h"\n\n'
+    stable = "void Demo::other() {\n}\n"
+    tick = "void Demo::tick_nba() {\n  _nt++;\n}\n"
+    ports = ("void Demo::_mem_prepare() {\n" +
+             "".join(f"    if (__we{i}) _mem_port_{i}();\n" for i in range(130)) + "}\n")
+    original = prefix + stable + tick + ports
+    hot, cold = isolate(original, "Demo")
+    assert cold == prefix + stable
+    assert tick in hot and ports in hot and stable not in hot
+    settings = dispatch.Dispatch(False, (), (), False, True)
+    plan = Plan("Demo")
+    assert "kPorts" in plan.render(hot, settings)
+    assert isolate(plan.render(original, settings), "Demo") == (plan.render(hot, settings), cold)
+    for invalid in (prefix, prefix + tick + tick, prefix + tick[:-2], stable):
+        with pytest.raises(ValueError):
+            isolate(invalid, "Demo")

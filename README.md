@@ -757,6 +757,15 @@ FLASHSIM_PASS_WORDS=2,5 FLASHSIM_HOLD_WORDS=1 FLASHSIM_FILTER_HOLDS=1 \
   python3 -m flashsim.dispatch_plan model specialized.cpp
 ```
 
+If the original core also has many unrelated methods, pass
+`--rest stable.cpp` to both the profile and timed builds using separate
+output directories. Each run places only the outlined `tick_nba` and
+`_mem_prepare` (when present) in the requested output. Compile the
+remaining methods in `stable.cpp` once and reuse that object when its
+contents, includes and compiler settings match. Link both objects in place
+of the original core. Measure a baseline with the same separation because
+translation unit boundaries can change inlining and code placement.
+
 Changing the model, a helper, the grouping or the header requires a new
 plan. Changing compiler flags may also require rebuilding the other objects.
 
