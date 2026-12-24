@@ -2525,6 +2525,12 @@ def _shift_call(op: str, src: str, amt: str, width: int) -> str:
 
 
 def _signed_cast(code: str, width: int) -> str:
+    # A full-width value needs no sign extension. Subtracting the signed
+    # minimum after toggling its high bit would overflow on negative inputs.
+    if width == 64:
+        return f"((int64_t)(uint64_t)({code}))"
+    if width == 128:
+        return f"((__int128)(unsigned __int128)({code}))"
     sign = 1 << (width - 1)
     if width <= 64:
         sl = f"{sign}ull"
