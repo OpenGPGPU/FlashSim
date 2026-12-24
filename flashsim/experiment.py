@@ -15,6 +15,7 @@ from flashsim.benches import CIRCT_ONLY, write_benches
 from flashsim.circt_frontend import CirctError, import_verilog_file, verilog_sources
 from flashsim.compile import compile_file, _resolve_frontend
 from flashsim.emit import _hold_group_size
+from flashsim import dispatch
 from flashsim.harness import flashsim_main, verilator_main
 from flashsim.toolchain import repo_root
 
@@ -361,7 +362,13 @@ def _emit_options() -> dict:
     value = os.environ.get('FLASHSIM_PREFLATTEN_WIRES', '0')
     if value not in {'0', '1'}:
         raise ValueError('FLASHSIM_PREFLATTEN_WIRES must be 0 or 1')
+    schedule = dispatch.options()
     return {"hold_group": _hold_group_size(),
+            "dispatch_profile": schedule.profile,
+            "pass_words": list(schedule.passes),
+            "hold_words": list(schedule.holds),
+            "filter_holds": schedule.filter_holds,
+            "pack_ports": schedule.pack_ports,
             "preflatten_wires": value}
 
 
@@ -381,6 +388,8 @@ def _compiled_dut_fresh(vfile: Path, out_h: Path) -> bool:
             Path(__file__),
             Path(__file__).with_name("compile.py"),
             Path(__file__).with_name("emit.py"),
+            Path(__file__).with_name("dispatch.py"),
+            Path(__file__).with_name("hold_filter.py"),
             Path(__file__).with_name("opt.py"),
             Path(__file__).with_name("ir.py"),
             Path(__file__).with_name("circt_frontend.py"),

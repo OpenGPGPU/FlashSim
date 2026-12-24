@@ -675,6 +675,57 @@ full 640×480 desktop, redraw and strict trace pass. Only the dispatcher source
 changes; the header and 36 other compiled objects are reused unchanged. See
 the [qualification and all timing samples](docs/uniform-pass-dispatch-2026-10-17.json).
 
+### Profiling active dispatch
+
+The default small-model emitter removes a repeated eager demand if a
+top-level check already dominates it in the same next-state tree. The
+generation pages stay stable there until commit. Calls inside a branch
+cannot establish a fact for its sibling or for the next edge.
+
+Large models can specialize hot groups of 64 worklist entries. Collect a
+profile with `FLASHSIM_DISPATCH_PROFILE=1` during emission, rebuild all model
+objects, and run representative inputs. Call `dut.report_dispatch(stderr)`
+once at the end of the run. The ARTI GpuHostSystemAxi wrapper does this on
+normal exit. The report prints `FLASHSIM_PASS_WORDS` and
+`FLASHSIM_HOLD_WORDS` assignments. Use their comma-separated values during
+a fresh emission with profiling disabled. An empty value keeps ordinary
+dispatch. For example, if the report selected pass words 2 and 5 and hold
+word 1, a new build can use the following environment.
+
+```sh
+export FLASHSIM_DISPATCH_PROFILE=0
+export FLASHSIM_PASS_WORDS=2,5
+export FLASHSIM_HOLD_WORDS=1
+```
+
+Collect a separate profile after changing the design or grouping. Profiling
+adds per-instance counters. Only complete words with at least 200,000 slot
+visits and mean occupancy of six passes or four holds are recommended. The
+emitter checks the actual dependency graph before using ordered direct
+calls. A lazy dependency or backward wake keeps the ordinary pass scan.
+Ready passes observe forward wakes as they run. Holds use the original
+snapshot and leave new wakes pending. An invalid index fails generation.
+
+Two independent options are off by default. Set either during emission
+and compare checked results and elapsed time against the original model.
+
+- `FLASHSIM_FILTER_HOLDS=1` groups adjacent scalar update helpers with
+  matching dependencies. A slot whose write guards cannot fire may clear
+  its pending bits without calling the helper. Earlier pending work, stale
+  prerequisites and unrecognized effects retain the call. This changes
+  the diagnostic hold invocation count. Use the same setting for
+  profiling and for the final run.
+- `FLASHSIM_PACK_PORTS=1` scans enabled memory ports in order in split
+  models with at least 64 contiguous outlined write ports. Address and data
+  evaluation still precede stores. All enable assignments remain per DUT.
+
+These options change evaluator code only. They leave the number of clock
+edges and ARTI interrupt service policy under the caller's control. A
+profile is a candidate for measurement. Compare total build and run time
+on a different workload before keeping a choice.
+
+### Commit invalidations
+
 Dense immutable commit-invalidation lists use predecoded eight/four-cell blocks
 plus scalar remainders, allowing portable counter increments to vectorize.
 Duplicates and unsigned wraparound are preserved; unknown, mutable, partial or

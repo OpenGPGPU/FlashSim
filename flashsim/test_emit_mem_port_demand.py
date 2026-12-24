@@ -50,7 +50,9 @@ int main() {
     subprocess.run([str(binary)],check=True)
 
 
-def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path):
+@pytest.mark.parametrize("packed", [False, True])
+def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path, monkeypatch, packed):
+    monkeypatch.setenv("FLASHSIM_PACK_PORTS", str(int(packed)))
     compiler = shutil.which("c++")
     if not compiler:
         pytest.skip("C++ compiler unavailable")
@@ -62,9 +64,10 @@ def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path):
         assigns=[Assign("enabled",Id("en")),Assign("old",MemRead("m",Id("addr")))],
         always=AlwaysFF("clock",[]),ports=["clock","addr","en","old"],
         mem_writes=[MemWrite("m",Id("addr"),BinOp("+",Id("old"),Const(i)),Id("enabled"))
-                    for i in range(64)])
+                    for i in range(67)])
     header,parts = split_dut_methods(emit_cpp(mod),n_shards=2)
     assert "dut_mem_ports.cpp" in dict(parts)
+    assert any("kPorts[port]" in text for _, text in parts) == packed
     assert "dut_mem_stores.cpp" in dict(parts)
     assert "void _mem_port_63();" in header
     assert "void _mem_store_part_1();" in header
@@ -77,10 +80,11 @@ def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path):
     main = tmp_path / "main.cpp"
     main.write_text('''#include "dut.h"
 int main() {
-  ManyPortsDut d;unsigned expected[4]={};
+  ManyPortsDut models[2]{};unsigned refs[2][4]={};
   for(unsigned i=0;i<100;i++) {
-    d.addr=i%4;d.en=i%5!=0;
-    if(d.en)expected[d.addr]+=63;
+    auto &d=models[i%2];auto &expected=refs[i%2];
+    d.addr=(i/2)%4;d.en=i%5!=0;
+    if(d.en)expected[d.addr]+=66;
     d.tick();
     for(unsigned j=0;j<4;j++)if(d.m[j]!=expected[j])return i+1;
   }

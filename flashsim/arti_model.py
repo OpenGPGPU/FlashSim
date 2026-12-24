@@ -1264,6 +1264,9 @@ extern "C" void arti_rtl_model_init(void)
   if (g_rtl)
     return;
   g_rtl = new GpuHostSystemAxiDut();
+#ifdef FLASHSIM_HAS_DISPATCH_PROFILE
+  std::atexit([] { g_rtl->report_dispatch(stderr); });
+#endif
   g_chg_tail = 0;
   idle_slave();
   mem_drive();

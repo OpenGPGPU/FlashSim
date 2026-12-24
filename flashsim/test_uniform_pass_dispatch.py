@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import subprocess
 
-from flashsim import emit
+import pytest
+
+from flashsim import dispatch, emit
 
 
-def test_uniform_guards_match_wrappers_with_gaps_chunks_fallback_and_wakes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("specialized", [False, True])
+def test_uniform_guards_match_wrappers_with_gaps_chunks_fallback_and_wakes(
+        tmp_path, monkeypatch, specialized):
     # Gapped region IDs and three bitmap words catch accidental use of a
     # region ID as a dispatch index. Include a three-chunk ready region and
     # one lazy fallback in the middle of the worklist.
@@ -29,7 +33,11 @@ def test_uniform_guards_match_wrappers_with_gaps_chunks_fallback_and_wakes(tmp_p
         monkeypatch.setenv("FLASHSIM_UNIFORM_PASSES", str(int(uniform)))
         table = []
         body = emit._emit_pass_tables(table, cls, passes, drained, regions, parts)
-        emit._emit_pass_dispatch(table, 3, count, body)
+        direct = {}
+        if specialized and uniform:
+            direct = dispatch.eligible((0, 1), passes, drained, regions, {})
+            assert direct == {0: region_ids[:64]}
+        emit._emit_pass_dispatch(table, 3, count, body, direct=direct)
         fields = []
         methods = []
         for i, r in enumerate(region_ids):

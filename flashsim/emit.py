@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Protocol, TextIO
 
+from flashsim import dispatch, hold_filter
 from flashsim.phase_timing import phase as observe_phase
 
 from flashsim.ir import (
@@ -2104,7 +2105,9 @@ def _emit_pass_tables(lines: _LineSink, cls: str, pass_bit: dict[int, int],
 
 
 def _emit_pass_dispatch(lines: _LineSink, npw: int, npass: int,
-                        body: list[str] | None = None) -> None:
+                        body: list[str] | None = None, *,
+                        direct: dict[int, list[int]] | None = None,
+                        profile: bool = False) -> None:
     """Drain woken passes through a summary-of-words bitmap.
 
     A flat scan re-reads every `_p_need` word on every tick. Passes are
@@ -2127,10 +2130,16 @@ def _emit_pass_dispatch(lines: _LineSink, npw: int, npass: int,
     lines.append("        unsigned w = (sw << 6) + si;")
     lines.append(f"        if (w >= {npw}u) break;")
     lines.append("        uint64_t bits;")
+    if profile:
+        lines.append("        ++_pass_visits[w];")
+    if direct:
+        lines.extend(dispatch.direct_calls(direct, hold=False))
     lines.append("        while ((bits = _p_need[w])) {")
     lines.append("          unsigned b = (unsigned)__builtin_ctzll(bits);")
     lines.append("          _p_need[w] = bits & (bits - 1ull);")
     lines.append("          unsigned i = (w << 6) + b;")
+    if profile:
+        lines.append(f"          if (i < {npass}u) ++_pass_slots[w];")
     if body is None:
         lines.append(f"          if (i < {npass}u) (this->*kPasses[i])();")
     else:
@@ -2827,14 +2836,17 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
     hold_index_type = _index_type_for_count(len(hold_buckets))
     _ARRAY_INDEX = {n: i for i, n in enumerate(array_writes)} if large else {}
     _LARGE = large
+    schedule = dispatch.options()
+    schedule.validate(len(pass_bit), len(hold_buckets))
 
     lines.extend([
         "#pragma once",
         "#include <cstdint>",
         "#include <cstring>",
         *(["#include <stdexcept>", "#include <string>"] if mod.assertions else []),
-        *(["#include <cstdio>"] if any(isinstance(a, ClockedPrint)
-                                      for a in mod.assertions) else []),
+        *(["#include <cstdio>"] if schedule.profile or any(
+            isinstance(a, ClockedPrint) for a in mod.assertions) else []),
+        *(["#define FLASHSIM_HAS_DISPATCH_PROFILE 1"] if schedule.profile else []),
         "",
         "static inline uint32_t shl(uint32_t x, uint32_t n) {",
         "  return n >= 32u ? 0u : (x << n);",
@@ -3166,6 +3178,8 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
     # is expensive" from "the wake set is too wide to skip" on a real host
     # workload, where wall clock alone cannot tell the two apart.
     lines.append("  uint64_t _nt = 0, _cc = 0, _hc = 0, _hb = 0;")
+    if schedule.profile:
+        lines.extend(dispatch.counters(len(pass_bit), len(hold_buckets)))
     if inv_count:
         lines.append(f"  uint64_t _bep = 0, _bst[{inv_count}] = {{}};")
     lines.append("")
@@ -3239,6 +3253,7 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
                 lines.append(f"  void eval_{name}() {{}}")
                 lines.append("")
     del cdeps
+    hold_rules = []
     if large:
         # tick_nba drains these passes in dependency order before dispatching
         # holds. NBA evaluation only writes next-state storage, so their
@@ -3278,7 +3293,14 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
                 demanded,
             )
             _HOLD_TAKEN = ""
-            lines.extend(_drop_dominated_eager_calls(hold_lines))
+            hold_lines = _drop_dominated_eager_calls(hold_lines)
+            if schedule.filter_holds:
+                # Analyze the exact effects before sharding, then forget the
+                # emitted method. Any unsupported effect breaks the run.
+                rule = hold_filter.recognize(i, "\n".join(hold_lines[1:]))
+                if rule is not None:
+                    hold_rules.append(rule)
+            lines.extend(hold_lines)
             del hold_lines
             lines.append("  }")
             lines.append("")
@@ -3490,7 +3512,10 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
         npw = (len(pass_bit) + 63) // 64
         dispatch_body = _emit_pass_tables(lines, cls, pass_bit, drained,
                                          eager_regions, wire_part)
-        _emit_pass_dispatch(lines, npw, len(pass_bit), dispatch_body)
+        direct = dispatch.eligible(schedule.passes, pass_bit, drained,
+                                   eager_regions, pass_consumers)
+        _emit_pass_dispatch(lines, npw, len(pass_bit), dispatch_body,
+                            direct=direct, profile=schedule.profile)
     seq_body = live_stmts if large else always_body
     seq_cached = always_cond_reads(seq_body) & cached
     for wr in mod.mem_writes:
@@ -3560,6 +3585,15 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
                 lines.append(
                     f"        if (w == {nw - 1}u) bits &= (1ull << {nh & 63}u) - 1ull;"
                 )
+            if hold_rules:
+                mask = hold_filter.emit(hold_filter.group_rules(hold_rules))
+                lines.extend("        " + part for part in mask.splitlines())
+            if schedule.profile:
+                lines.append("        if (bits) ++_hold_visits[w];")
+                lines.append("        _hold_slots[w] += __builtin_popcountll(bits);")
+            if schedule.holds:
+                groups = {w: list(range(w * 64, w * 64 + 64)) for w in schedule.holds}
+                lines.extend(dispatch.direct_calls(groups, hold=True))
             lines.append("        while (bits) {")
             lines.append("          unsigned b = (unsigned)__builtin_ctzll(bits);")
             lines.append("          bits &= bits - 1ull;")
@@ -3591,18 +3625,24 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
             else:
                 lines.append(f"    {c_type(sig.width)} {name}__n;")
                 lines.append(f"    uint8_t {name}__w = 0;")
+        # Like a large-model hold, this region only records next state.
+        # No page can change before commit. Keep the first unconditional
+        # demand and deduplicate only within this tree, never across ticks.
         tick_scratch = [0]
+        next_state: list[str] = []
         _emit_nba_tree(
             always_body,
             cached,
             assigns,
             stop,
             sigs,
-            lines,
+            next_state,
             indent=4,
             declared=set(),
             scratch=tick_scratch,
         )
+        lines.extend(_drop_dominated_eager_calls(next_state))
+        del next_state
         _emit_reset_epilogue(mod, cached, assigns, stop, sigs, lines)
     tick_scratch = [0]
     # Mem-write path is two-phase: evaluate enable cones every tick (cheap —
@@ -3916,6 +3956,8 @@ def _outline_mem_ports(cls: str, body: list[str]) -> tuple[list[str], list[str],
         prepared.append(f"    if (__we{port}) {name}();\n")
         declarations.append(f"  __attribute__((noinline)) void {name}();\n")
         helpers.extend([f"void {cls}::{name}() {{\n", *inner, "}\n\n"])
+    if dispatch.options().pack_ports:
+        prepared = dispatch.pack_port_calls(cls, prepared)
     return prepared, declarations, helpers
 
 
@@ -4659,10 +4701,10 @@ _EAGER_CALL_RE = re.compile(r"^(\s*)if \(_eg\d+ != _pg\[\d+\]\) _eager\d+\(\);$"
 
 
 def _drop_dominated_eager_calls(body: list[str]) -> list[str]:
-    """Keep the first top-level `_eager` demand of a method, drop later copies.
+    """Drop repeated demands dominated by an unconditional top-level call.
 
-    A hold reads dozens of region wires and demands each one; after the first
-    unconditional demand the rest are dead but still opaque calls.
+    Use only within one next-state tree with stable generation pages.
+    An earlier conditional call cannot justify deleting a later demand.
     """
     out: list[str] = []
     seen: set[str] = set()
