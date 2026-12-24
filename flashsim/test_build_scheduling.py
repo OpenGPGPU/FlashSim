@@ -11,7 +11,8 @@ import pytest
 from flashsim.arti_model import BUILD_EMBEDDED
 
 
-def build_fixture(tmp_path, fail="", *, conservative=False, chunk_opt=None, strict_flex=None, pch=False):
+def build_fixture(tmp_path, fail="", *, conservative=False, chunk_opt=None, strict_flex=None, pch=False,
+                  check_refill=False):
     if not shutil.which("ar") or not shutil.which("xargs"):
         pytest.skip("archive/build tools unavailable")
     model=tmp_path/"model with spaces"
@@ -43,7 +44,18 @@ def record(event):
         fcntl.flock(f,fcntl.LOCK_EX)
         f.write(json.dumps({"event":event,"source":src,"args":sys.argv[1:],"time":time.monotonic()})+"\\n")
 record("start")
-time.sleep(.7 if src=="dut_0.cpp" else .05)
+if os.environ["CHECK_REFILL"]=="1":
+    # Hold one compiler slot until the other has actually been reused.
+    # A batch barrier or a serial queue must still fail with a bounded wait.
+    directory=Path(os.environ["BUILD_EVENTS"]).parent
+    (directory/(src+".started")).touch()
+    target={"dut_commit_helpers.cpp":"dut_0.cpp", "dut_0.cpp":"dut_2.cpp"}.get(src)
+    if target:
+        deadline=time.monotonic()+15
+        while not (directory/(target+".started")).exists():
+            if time.monotonic()>deadline:
+                sys.exit("queue failed to start "+target+" while compiling "+src)
+            time.sleep(.01)
 record("end")
 if src==os.environ.get("FAIL_SOURCE"):sys.exit(7)
 Path(sys.argv[sys.argv.index("-o")+1]).write_bytes(b"fixture object")
@@ -63,6 +75,7 @@ sys.exit(subprocess.run([REAL_XARGS,*sys.argv[1:]],input=raw).returncode)
     events=tmp_path/"events.jsonl"
     env=dict(os.environ,PATH=str(bindir)+os.pathsep+os.environ["PATH"],
              CCACHE_DISABLE="1",QEMU_SRC=str(stage),SKIP_QEMU_REBUILD="1",
+             CHECK_REFILL="1" if check_refill else "0",
              FLASHSIM_COMPILE_JOBS="2",BUILD_EVENTS=str(events),
              BUILD_TASKS=str(tmp_path/"queued.json"),FAIL_SOURCE=fail)
     # Test queue and profile argument quoting without invoking a real compiler.
@@ -89,7 +102,7 @@ sys.exit(subprocess.run([REAL_XARGS,*sys.argv[1:]],input=raw).returncode)
 
 
 def test_build_queue_reuses_a_slot_before_the_oldest_job_finishes(tmp_path):
-    model,stage,result,rows,profile=build_fixture(tmp_path)
+    model,stage,result,rows,profile=build_fixture(tmp_path,check_refill=True)
     assert result.returncode==0,result.stdout+result.stderr
     assert (stage/"hw/misc/libarti_rtl_model.a").exists()
     active=peak=0
@@ -104,7 +117,7 @@ def test_build_queue_reuses_a_slot_before_the_oldest_job_finishes(tmp_path):
     expected=[p.with_suffix(".o").name for p in sorted(model.glob("dut_*.cpp"))]+["arti_rtl_model.o"]
     assert [name for name in members if not name.startswith("__.SYMDEF")]==expected
     times={(row["source"],row["event"]):row["time"] for row in rows}
-    assert times["dut_2.cpp","start"]<times["dut_0.cpp","end"]
+    assert times["dut_0.cpp","start"]<times["dut_2.cpp","start"]<times["dut_0.cpp","end"]
     for row in rows:
         if row["event"]!="start":continue
         assert "-fprofile-instr-use="+str(profile) in row["args"]
