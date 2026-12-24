@@ -724,6 +724,42 @@ edges and ARTI interrupt service policy under the caller's control. A
 profile is a candidate for measurement. Compare total build and run time
 on a different workload before keeping a choice.
 
+#### Reusing split objects across schedules
+
+For a large explicitly split build, set `FLASHSIM_DISPATCH_PLAN=1` during
+the initial `compile_file` or ARTI generation with all five scheduling
+options at their defaults. The ordinary sources stay unchanged. Keep the
+generated `dut.dispatch.json`, header and all source shards together.
+The plan contains the eligible pass groups and generated hold masks. It
+checks the hashes of the header and **every** shard before use, including
+the helpers that justify those masks. Treat it as generated C++ and use
+only trusted build artifacts.
+
+For a single-threaded replay, generate a replacement for `dut_0.cpp`
+with the following command. Compile it with the original include directory
+and compiler flags. Link it **in place of** the original core object,
+keeping all the other objects. Use a fresh output path for each variant.
+
+```sh
+FLASHSIM_DISPATCH_PROFILE=1 FLASHSIM_FILTER_HOLDS=1 \
+  python3 -m flashsim.dispatch_plan model profile.cpp
+```
+
+This profiling mode counts all instances on the calling thread together.
+Each worker reports its own recommendations on normal thread exit.
+Use the original per-instance profiler when measuring several DUTs
+independently. Keep counters out of timed runs. For example, if replay
+selected pass words 2 and 5 and hold word 1, generate the timed variant
+with the following command.
+
+```sh
+FLASHSIM_PASS_WORDS=2,5 FLASHSIM_HOLD_WORDS=1 FLASHSIM_FILTER_HOLDS=1 \
+  python3 -m flashsim.dispatch_plan model specialized.cpp
+```
+
+Changing the model, a helper, the grouping or the header requires a new
+plan. Changing compiler flags may also require rebuilding the other objects.
+
 ### Commit invalidations
 
 Dense immutable commit-invalidation lists use predecoded eight/four-cell blocks

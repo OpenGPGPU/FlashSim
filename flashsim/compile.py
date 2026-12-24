@@ -14,6 +14,7 @@ from flashsim.circt_frontend import (
     verilog_sources,
     verilog_dependencies,
 )
+from flashsim.dispatch_plan import Plan
 from flashsim.emit import emit_cpp, emit_split_cpp, split_dut_methods
 from flashsim.data_regions import group_primitive_storage
 from flashsim.gc_policy import compilation_gc_policy
@@ -139,6 +140,12 @@ def compile_file(
     (out_h.parent / ".flashsim_emit_options.json").unlink(missing_ok=True)
     mlir_path = out_h.parent / "hw.mlir" if _resolve_frontend(frontend) == "circt" else None
     explicit_split = split > 0
+    plan_flag = os.environ.get("FLASHSIM_DISPATCH_PLAN", "0")
+    if plan_flag not in ("0", "1"):
+        raise ValueError("FLASHSIM_DISPATCH_PLAN must be 0 or 1")
+    if plan_flag == "1" and (not explicit_split or out_h.name != "dut.h"):
+        raise ValueError("dispatch plans require explicitly split output with a dut.h header")
+    (out_h.parent / "dut.dispatch.json").unlink(missing_ok=True)
     if explicit_split:
         mod = _compile_module(path.read_text(), frontend, path, mlir_path,
                               assertions=assertions)
@@ -149,13 +156,15 @@ def compile_file(
         )
         if split == 0:
             split = _auto_split_count(path, len(cpp))
+    plan = Plan(f"{mod.name}Dut") if plan_flag == "1" else None
     wanted: set[str] = set()
     if split > 0:
         with TemporaryDirectory(prefix=".flashsim-shards.", dir=out_h.parent) as scratch:
             output_dir = Path(scratch)
             if explicit_split:
                 header, parts = emit_split_cpp(
-                    mod, split, spool_dir=output_dir, output_dir=output_dir)
+                    mod, split, spool_dir=output_dir, output_dir=output_dir,
+                    plan=plan)
             else:
                 with phase('split_dut_methods'):
                     header, parts = split_dut_methods(cpp, n_shards=split, output_dir=output_dir)
@@ -173,6 +182,8 @@ def compile_file(
     for stale in out_h.parent.glob("dut_*.cpp"):
         if stale.name not in wanted:
             stale.unlink()
+    if plan is not None:
+        plan.save(out_h.parent)
     return mod
 
 

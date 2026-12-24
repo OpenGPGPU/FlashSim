@@ -18,6 +18,7 @@ from tempfile import TemporaryFile
 from typing import Protocol, TextIO
 
 from flashsim import dispatch, hold_filter
+from flashsim.dispatch_plan import Plan
 from flashsim.phase_timing import phase as observe_phase
 
 from flashsim.ir import (
@@ -2658,7 +2659,7 @@ def emit_cpp(mod: Module) -> str:
         return _bulk_state_constructor(cpp, f"{mod.name}Dut")
 
 
-def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
+def _emit_cpp_lines(mod: Module, lines: _LineSink, *, plan: Plan | None = None) -> None:
     hold_group = _hold_group_size()
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 10000))
     assigns = assign_map(mod)
@@ -2838,6 +2839,10 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
     _LARGE = large
     schedule = dispatch.options()
     schedule.validate(len(pass_bit), len(hold_buckets))
+    if plan is not None:
+        if schedule != dispatch.Dispatch(False, (), (), False, False):
+            raise ValueError("generate a dispatch plan with the default schedule")
+        plan.npass, plan.nhold = len(pass_bit), len(hold_buckets)
 
     lines.extend([
         "#pragma once",
@@ -3294,7 +3299,7 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
             )
             _HOLD_TAKEN = ""
             hold_lines = _drop_dominated_eager_calls(hold_lines)
-            if schedule.filter_holds:
+            if schedule.filter_holds or plan is not None:
                 # Analyze the exact effects before sharding, then forget the
                 # emitted method. Any unsupported effect breaks the run.
                 rule = hold_filter.recognize(i, "\n".join(hold_lines[1:]))
@@ -3512,6 +3517,9 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
         npw = (len(pass_bit) + 63) // 64
         dispatch_body = _emit_pass_tables(lines, cls, pass_bit, drained,
                                          eager_regions, wire_part)
+        if plan is not None:
+            plan.eligible = dispatch.eligible(range(len(pass_bit) // 64), pass_bit, drained,
+                                              eager_regions, pass_consumers)
         direct = dispatch.eligible(schedule.passes, pass_bit, drained,
                                    eager_regions, pass_consumers)
         _emit_pass_dispatch(lines, npw, len(pass_bit), dispatch_body,
@@ -3587,7 +3595,10 @@ def _emit_cpp_lines(mod: Module, lines: _LineSink) -> None:
                 )
             if hold_rules:
                 mask = hold_filter.emit(hold_filter.group_rules(hold_rules))
-                lines.extend("        " + part for part in mask.splitlines())
+                if plan is not None:
+                    plan.mask = mask
+                else:
+                    lines.extend("        " + part for part in mask.splitlines())
             if schedule.profile:
                 lines.append("        if (bits) ++_hold_visits[w];")
                 lines.append("        _hold_slots[w] += __builtin_popcountll(bits);")
@@ -4458,7 +4469,7 @@ def _bulk_constructor_lines(lines: Iterator[str], cls: str) -> Iterator[str]:
 
 def emit_split_cpp(
     mod: Module, n_shards: int, *, spool_dir: Path | None = None,
-    output_dir: Path | None = None,
+    output_dir: Path | None = None, plan: Plan | None = None,
 ) -> tuple[str, list[tuple[str, str | Path]]]:
     """Emit sharded C++ with optional file-backed input and output buffers."""
     if n_shards < 1:
@@ -4466,7 +4477,10 @@ def emit_split_cpp(
     cls = f"{mod.name}Dut"
     with closing(_CppBlocks(spool_dir)) as output:
         with observe_phase('emit_cpp'):
-            _emit_cpp_lines(mod, output)
+            if plan is None:
+                _emit_cpp_lines(mod, output)
+            else:
+                _emit_cpp_lines(mod, output, plan=plan)
             with observe_phase('emit.join_text'):
                 output.finish()
             with observe_phase('emit.constructor'):
