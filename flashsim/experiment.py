@@ -15,7 +15,7 @@ from flashsim.benches import CIRCT_ONLY, write_benches
 from flashsim.circt_frontend import CirctError, import_verilog_file, verilog_sources
 from flashsim.compile import compile_file, _resolve_frontend
 from flashsim.emit import _hold_group_size
-from flashsim import dispatch
+from flashsim import dispatch, emit
 from flashsim.harness import flashsim_main, verilator_main
 from flashsim.toolchain import repo_root
 
@@ -364,6 +364,10 @@ def _emit_options() -> dict:
         raise ValueError('FLASHSIM_PREFLATTEN_WIRES must be 0 or 1')
     schedule = dispatch.options()
     return {"hold_group": _hold_group_size(),
+            "eager": emit._EAGER,
+            "eager_re": emit._EAGER_KEY_RE.pattern,
+            "eager_split": emit._EAGER_SPLIT,
+            "eager_batch": emit._eager_batch_size(),
             "dispatch_profile": schedule.profile,
             "pass_words": list(schedule.passes),
             "hold_words": list(schedule.holds),
@@ -393,6 +397,7 @@ def _compiled_dut_fresh(vfile: Path, out_h: Path) -> bool:
             Path(__file__).with_name("opt.py"),
             Path(__file__).with_name("ir.py"),
             Path(__file__).with_name("circt_frontend.py"),
+            Path(__file__).with_name("circt_assertions.py"),
             Path(__file__).with_name("preflatten.py"),
         ]
         if any(src.stat().st_mtime > stamp for src in tracked):

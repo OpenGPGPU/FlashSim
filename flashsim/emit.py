@@ -1404,6 +1404,34 @@ _EAGER_CHUNK = 1024
 _EAGER_SPLIT = os.environ.get("FLASHSIM_EAGER_SPLIT", "1") != "0"
 
 
+def _eager_batch_size() -> int:
+    value = os.environ.get("FLASHSIM_EAGER_BATCH", "0")
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError("FLASHSIM_EAGER_BATCH must be a nonnegative integer")
+    limit = int(value)
+    if limit and (not _EAGER or not _EAGER_SPLIT or _EAGER_KEY_RE.pattern != r".*"):
+        raise ValueError("FLASHSIM_EAGER_BATCH requires all wires and split eager passes")
+    return limit
+
+
+def _batch_eager_passes(groups: list[list[str]], cdeps: dict[str, list[str]],
+                        limit: int) -> list[list[str]]:
+    """Combine adjacent passes without splitting a leaf set or reordering logic."""
+    # All cached nodes must participate. Contracting contiguous intervals
+    # of a topological order cannot introduce pass-level dependency cycles.
+    seen: set[str] = set()
+    batches: list[list[str]] = []
+    for group in groups:
+        for wire in group:
+            if any(dep not in seen for dep in cdeps.get(wire, ())):
+                raise ValueError("cannot batch passes with an unproven dependency order")
+            seen.add(wire)
+        if not batches or len(batches[-1]) + len(group) > limit:
+            batches.append([])
+        batches[-1].extend(group)
+    return batches
+
+
 def _ordered_leaf_sets(leaf_sets):
     """Order by (size, sorted contents) without sorting singleton-size keys."""
     by_size = defaultdict(list)
@@ -1500,6 +1528,7 @@ def _eager_regions(
     of its leaves, so passes ordered by leaf-set size never re-enter.
     Returns (wire -> pass id, pass id -> wires in topological order).
     """
+    batch = _eager_batch_size()
     if not _EAGER or len(cached) <= 128:
         return {}, []
     eager_of: dict[str, int] = {}
@@ -1533,6 +1562,8 @@ def _eager_regions(
                 by_leaves[k]
                 for k in _ordered_leaf_sets(by_leaves)
             ]
+            if batch:
+                groups = _batch_eager_passes(groups, cdeps, batch)
         for group in groups:
             rid = len(regions)
             for w in group:

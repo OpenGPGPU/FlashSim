@@ -477,6 +477,43 @@ actual workload. For example:
 FLASHSIM_HOLD_GROUP=8 python -m flashsim arti-model design.sv -o model --frontend circt
 ```
 
+### Calibrating pass granularity
+
+For designs with more than 128 cached wires, the default eager schedule
+splits on exact leaf sets. `FLASHSIM_EAGER_BATCH=16` joins adjacent
+passes up to 16 wires per group, leaving larger leaf sets intact. The
+emitter checks that all cached dependencies occur earlier in the order
+before combining passes. This trades fewer guards for potentially more
+work per changed input. Zero disables batching. Positive limits require
+the default eager settings and full wire coverage. A separate candidate
+with `FLASHSIM_EAGER_SPLIT=0` coalesces the whole region. Build each
+configuration in a fresh process and directory. Generate new dispatch
+profiles after changing granularity because the pass IDs can change.
+
+Use `flashsim.autotune.calibrate` with any independently checked DUT
+harness. For example, let `run_checked(name)` run the named simulator,
+check its outputs, and return a dictionary containing its elapsed
+`seconds` and a `signature` string covering the same work and observations
+as the reference.
+
+```python
+from flashsim.autotune import calibrate
+
+report = calibrate(["default", "batch16", "batch64", "whole"],
+                   run_checked, reference_signature, rounds=8)
+selected = report["choice"]["selected"]
+```
+
+The first configuration is the fallback. Balanced trials must all match
+the reference. A change needs a median reduction of at least 3% and
+wins in at least 75% of paired trials. Within 2% of the fastest eligible
+median, the listed order breaks ties. Preserve the report, measure on a
+different workload, and include build and training costs in the comparison.
+The result applies to these candidates, RTL, compiler, workload and host.
+Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py`.
+
+### Compilation controls
+
 Set `FLASHSIM_SHARD_OPT=-O0`/`-O1` for a quick multi-CU smoke build; the default is
 `-O2`; the generated `dut_commit.cpp` shard is kept at O0 because it is a
 large dirty-list switch with little effect on the normal runtime path.
