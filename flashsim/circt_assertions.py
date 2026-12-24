@@ -95,13 +95,17 @@ def decode_mlir_string(text: str) -> str:
 
 
 def lower_process(lines, *, globals, formats, scope, lower_pure, normalize,
-                  drives=(), materialize=None, dimensions=None):
+                  drives=(), materialize=None, dimensions=None, empty_calls=()):
     formats = {name: (value,) for name, value in formats.items()}
     result_name, result_types = process_results(lines[0])
     blocks = {"entry": _Block([], [])}
     current = blocks["entry"]
+    folded_call = False
     for raw in lines[1:-1]:
         line = raw.strip()
+        if line in empty_calls:
+            folded_call = True
+            continue
         if not line or line.startswith("//"):
             continue
         if match := _LABEL.match(line):
@@ -223,17 +227,24 @@ def lower_process(lines, *, globals, formats, scope, lower_pure, normalize,
     first, first_env = enter(yes, env)
     if materialize is None or dimensions is None:
         raise AssertionLoweringError("LLHD clock regions need typed value lowering")
+    covered = visited | {edge_name}
     checks, updates = _lower_value_region(
         blocks, first, first_env, wait_name, yield_values, drives,
-        resolve, lower_pure, normalize, materialize, dimensions, formats, clock, scope)
+        resolve, lower_pure, normalize, materialize, dimensions, formats, clock, scope,
+        covered=covered)
     if not result_types and not checks:
+        # Conditional calls can leave a whole branching DAG, even after
+        # all calls disappeared. Validate every block before dropping it.
+        if (folded_call and not drives and not updates and not blocks[wait_name].arguments
+                and covered == set(blocks)):
+            return [], [], []
         raise AssertionLoweringError("clocked process contains no fatal checks")
     return checks, updates, [ClockedProcess(clock,scope)] if result_types else []
 
 
 def _lower_value_region(blocks, first, values, wait_name, yields, drives,
                         resolve, lower_pure, normalize, materialize, dimensions,
-                        formats, clock, scope, combinational=False):
+                        formats, clock, scope, combinational=False, covered=None):
     """Merge a clock-region DAG once, rather than enumerate register paths."""
     def successors(name):
         lines = blocks[name].lines
@@ -258,6 +269,8 @@ def _lower_value_region(blocks, first, values, wait_name, yields, drives,
             raise AssertionLoweringError("missing value-process block "+name)
         reachable.add(name)
         stack.extend(successors(name))
+    if covered is not None:
+        covered.update(reachable)
     incoming_count = {name:0 for name in reachable}
     for name in reachable:
         for target in successors(name):

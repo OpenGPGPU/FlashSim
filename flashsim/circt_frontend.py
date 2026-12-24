@@ -199,6 +199,7 @@ class _ParsedMod:
         self.private = private
         self.ports_src = ports_src
         self.body = body
+        self.empty_calls: frozenset[str] = frozenset()
 
 
 def _brace_delta(line: str) -> int:
@@ -208,6 +209,8 @@ def _brace_delta(line: str) -> int:
 
 def _split_modules(src: str) -> list[_ParsedMod]:
     mods: list[_ParsedMod] = []
+    coroutines: set[str] = set()
+    empty_calls: set[str] = set()
     lines = src.splitlines()
     i = 0
     while i < len(lines):
@@ -229,7 +232,25 @@ def _split_modules(src: str) -> list[_ParsedMod]:
                 i += 1
             mods.append(_ParsedMod(m.group(1), private, m.group(2), "\n".join(body_lines)))
             continue
+        # Non-formal builds sometimes replace an assertion with a call
+        # to a Verilog task with an empty body. Require the definition,
+        # not a particular task name, before eliding such a call.
+        if line.lstrip().startswith("llhd.coroutine "):
+            match = re.match(r"\s*llhd\.coroutine\s+(?:private\s+)?@([\w.$-]+)\(", line)
+            if match:
+                name = match[1]
+                if name in coroutines:
+                    raise CirctError("duplicate LLHD coroutine " + name)
+                coroutines.add(name)
+                if (line.strip() == f"llhd.coroutine private @{name}() {{"
+                        and i + 2 < len(lines) and lines[i+1].strip() == "llhd.return"
+                        and lines[i+2].strip() == "}"):
+                    empty_calls.add(f"llhd.call_coroutine @{name}() : () -> ()")
         i += 1
+    if empty_calls:
+        calls = frozenset(empty_calls)
+        for mod in mods:
+            mod.empty_calls = calls
     return mods
 
 
@@ -809,6 +830,7 @@ def _lower_module(raw: _ParsedMod) -> Module:
                 name,_ = process_results(process[0])
                 checks,updates,clocks = lower_process(process, globals=global_values,
                     formats=formats, scope=raw.name+".process"+str(index),
+                    empty_calls=raw.empty_calls,
                     lower_pure=lower_pure, normalize=ssa_name,
                     drives=drives_by_process.get(ssa_name(name),[]) if name else [],
                     materialize=make_materializer("_flashsim_process_"+str(index)+"_"),

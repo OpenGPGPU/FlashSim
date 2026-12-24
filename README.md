@@ -106,6 +106,13 @@ extra operations or hidden blocks. Live checks and pre-NBA updates remain
 checked alongside it. Reproduce with
 `python3 -B -m pytest flashsim/test_circt_empty_process.py flashsim/test_clocked_assertions.py -q`.
 
+Some non-formal RTL configurations expand a check into an empty task.
+The importer accepts a private, argument-free LLHD coroutine whose only
+instruction is a void return. It validates the clocked branches around the
+call and retains live checks and register writes. Missing definitions and
+calls with effects remain unsupported. Run
+`python3 -m pytest flashsim/test_circt_empty_task.py` to exercise this path.
+
 Reference-based combinational selectors and zero-initialized clocked capture
 state are retained as well. SSA joins merge conditional updates without
 enumerating combinations of independent register enables; large selectors
