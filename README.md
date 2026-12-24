@@ -1368,6 +1368,41 @@ alongside the trace. The builder writes input hashes to
 `trace-build-manifest.json`. A corruption test verifies that modified DMA
 output causes replay to fail.
 
+#### Calibrating the MMIO idle grace
+
+For a GpuHostSystemAxi model, capture a complete passing workload with a
+generous reference grace. For example, export `ARTI_MODEL_IDLE_GRACE=512`
+when recording. Match the original build flags on both links. Use the same
+change tail throughout a sweep. The wrapper treats an environment value
+of zero for that setting as the compiled default. Use `--change-tail 0`
+on both builds if the measurement specifically calls for an AXI-only policy.
+
+```sh
+python3 scripts/build_arti_trace.py MODEL DIAG --profile-grace
+python3 scripts/arti_grace.py DIAG/replay /absolute/path/work.trace
+```
+
+Only the standalone replay gets the observer. The recorder archive and live
+wrapper keep their original sampling behavior. For each MMIO settle, the
+observer tracks the largest idle count eligible for a stop strictly before
+the last active tick, DMA callback or IRQ level change in that settle. The
+maximum across the trace is the smallest grace that would have reached
+those events **from each recorded starting state**. The wrapper stops
+on a strict greater-than test. The tool proposes that value and its next
+power of two when below the reference. The report separates quiet time
+before the first active tick from gaps after activity has begun. A high
+`before_active` value can identify a command with a long startup delay.
+It abstains on a tick cap, wall
+clock limits or lack of positive evidence. A short capture can hide later
+events even when the trace format is intact.
+
+Keep the reference as a control. Try the candidates via
+`ARTI_MODEL_IDLE_GRACE` in fresh live guests with the same RTL, driver and
+service settings. Check progress, outputs and wall time on additional
+inputs. A shorter settle can change the next request and the device state
+seen by software. A replay covers neither that feedback nor unseen device
+events. The diagnostic runtime includes observation overhead.
+
 For repeated measurements of a later phase, warm up once and fork identical
 replay windows instead of paying the prefix cost for every sample:
 
