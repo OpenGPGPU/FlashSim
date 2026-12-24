@@ -839,6 +839,37 @@ on that fixed Mesa64 trace. The actual full desktop and redraw, strict replay,
 120 package tests and 4,103 sanitized reference cases pass. See the
 [qualification and all final samples](docs/invalidation-blocks-2026-10-17.json).
 
+For large designs with overlapping page lists, try commit-local grouping
+on a **copy of the commit translation unit**. Keep the generated input
+directory unchanged.
+
+```sh
+python3 -m flashsim.commit_groups model grouped.cpp --minimum 768 --width 64
+```
+
+Compile `grouped.cpp` with the original flags and `-Imodel`, then replace
+`dut_commit_chunks.o` when linking. If using compiler feedback, train
+the changed source again. The tool expects an unpartitioned commit file,
+the matching header and 16-bit packed tables. It rejects an unsupported
+shape or a plan outside the range of 1 to 64 groups. The original model
+remains usable. Normal generation and linking are unchanged.
+
+A table with at least `--minimum` page IDs (default 512) and no repeated
+indices can contribute to a group. Pages appearing in exactly the same
+set of at least two candidate tables form a group when there are at least
+`--width` such pages (default 64). Each executed table adds one to the
+corresponding local counters. On return from the generated commit loop
+each group adds its count to every member page. This preserves multiplicity
+and unsigned wraparound. Direct increments, other tables, wakeups and
+register writes stay in place. The transform relies on the compiler's
+write-only interval for page generations and checks the generated code
+before delaying increments.
+
+Benchmark the unmodified object alongside each choice with the same trace.
+More groups can add work even when they reduce page updates. Use
+`flashsim.autotune` on complete simulations with checked work signatures,
+then validate the choice on an independent workload.
+
 Dead-code elimination uses a worklist to visit each reachable assignment once.
 This avoids repeatedly scanning the growing live set on deep dependency chains.
 The change preserves assignment order and every output, sequential-read and
