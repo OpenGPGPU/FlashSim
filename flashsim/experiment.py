@@ -373,6 +373,7 @@ def _emit_options() -> dict:
             "hold_words": list(schedule.holds),
             "filter_holds": schedule.filter_holds,
             "pack_ports": schedule.pack_ports,
+            "skip_zero_enables": schedule.skip_zero_enables,
             "preflatten_wires": value}
 
 

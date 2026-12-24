@@ -13,6 +13,7 @@ class Dispatch:
     holds: tuple[int, ...]
     filter_holds: bool
     pack_ports: bool
+    skip_zero_enables: bool = False
 
     def validate(self, npass: int, nhold: int) -> None:
         for kind, words, slots in (("PASS", self.passes, npass), ("HOLD", self.holds, nhold)):
@@ -38,7 +39,7 @@ def options() -> Dispatch:
 
     result = Dispatch(enabled("FLASHSIM_DISPATCH_PROFILE"), words("FLASHSIM_PASS_WORDS"),
                       words("FLASHSIM_HOLD_WORDS"), enabled("FLASHSIM_FILTER_HOLDS"),
-                      enabled("FLASHSIM_PACK_PORTS"))
+                      enabled("FLASHSIM_PACK_PORTS"), enabled("FLASHSIM_SKIP_ZERO_ENABLES"))
     if result.profile and (result.passes or result.holds):
         raise ValueError("collect a dispatch profile with both word lists unset")
     return result
@@ -113,6 +114,49 @@ def counters(npass: int, nhold: int) -> list[str]:
         report.append(r"    std::fputc('\n', out);")
     report.extend(["    (void)minimum;", "  }"])
     return fields + report
+
+
+def guard_zero_enables(cls: str, body: list[str]) -> list[str]:
+    """Skip a bank of redundant zero stores in the outlined prepare phase.
+
+    Only this method writes the enable scratch fields and the OR latch.
+    The latch starts at zero, so stores cannot read scratch until the first
+    active prepare fills it. A zero latch after a write means all enables
+    were cleared. If the new bytes are also zero, no port or store would
+    run. Check the entire shape before inserting a return. In particular,
+    never hoist an enable across a cone evaluation.
+    """
+    signature = f"void {cls}::_mem_prepare() {{\n"
+    if body.count(signature) != 1:
+        return body
+    start = body.index(signature) + 1
+    load = re.compile(r"  __we(\d+) = \(uint8_t\)\(([a-zA-Z_]\w*)\);\n")
+    sources = {}
+    n = 0
+    while start + n < len(body) and (m := load.fullmatch(body[start + n])):
+        if m[1] != str(n) or m[2].startswith(("__we", "_we_any")):
+            return body
+        sources[m[2]] = None
+        n += 1
+    if n < 64:
+        return body
+    flags = " | ".join(f"__we{i}" for i in range(n))
+    tail = [f"  if ({flags}) {{\n",
+            *(f"    if (__we{i}) _mem_port_{i}();\n" for i in range(n)),
+            "  }\n", f"  _we_any = ({flags}) ? 1u : 0u;\n", "}\n"]
+    if body[start + n:start + n + len(tail)] != tail:
+        return body
+    current = " |\n      ".join(f"(uint8_t)({s})" for s in sources)
+    guard = f"  if (!_we_any && !({current})) return;\n"
+    return body[:start] + guard.splitlines(keepends=True) + body[start:]
+
+
+def specialize_ports(cls: str, body: list[str], settings: Dispatch) -> list[str]:
+    if settings.skip_zero_enables:
+        body = guard_zero_enables(cls, body)
+    if settings.pack_ports:
+        body = pack_port_calls(cls, body)
+    return body
 
 
 def pack_port_calls(cls: str, body: list[str]) -> list[str]:

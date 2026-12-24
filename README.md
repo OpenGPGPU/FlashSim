@@ -750,7 +750,7 @@ calls. A lazy dependency or backward wake keeps the ordinary pass scan.
 Ready passes observe forward wakes as they run. Holds use the original
 snapshot and leave new wakes pending. An invalid index fails generation.
 
-Two independent options are off by default. Set either during emission
+Three independent options are off by default. Set them during emission
 and compare checked results and elapsed time against the original model.
 
 - `FLASHSIM_FILTER_HOLDS=1` groups adjacent scalar update helpers with
@@ -762,6 +762,13 @@ and compare checked results and elapsed time against the original model.
 - `FLASHSIM_PACK_PORTS=1` scans enabled memory ports in order in split
   models with at least 64 contiguous outlined write ports. Address and data
   evaluation still precede stores. All enable assignments remain per DUT.
+- `FLASHSIM_SKIP_ZERO_ENABLES=1` avoids rewriting an inactive bank of
+  at least 64 outlined write enables. It checks the previous per-instance
+  write latch and the current enable bytes. A transition from active to
+  inactive still clears the bank. Only a complete sequence of simple loads
+  qualifies. Expressions and intervening cone evaluations keep the usual
+  code. This works with either port dispatcher. Check both quiet and
+  write-heavy workloads because the extra test can cost time.
 
 These options change evaluator code only. They leave the number of clock
 edges and ARTI interrupt service policy under the caller's control. A
@@ -771,7 +778,7 @@ on a different workload before keeping a choice.
 #### Reusing split objects across schedules
 
 For a large explicitly split build, set `FLASHSIM_DISPATCH_PLAN=1` during
-the initial `compile_file` or ARTI generation with all five scheduling
+the initial `compile_file` or ARTI generation with all scheduling
 options at their defaults. The ordinary sources stay unchanged. Keep the
 generated `dut.dispatch.json`, header and all source shards together.
 The plan contains the eligible pass groups and generated hold masks. It

@@ -4004,8 +4004,7 @@ def _outline_mem_ports(cls: str, body: list[str]) -> tuple[list[str], list[str],
         prepared.append(f"    if (__we{port}) {name}();\n")
         declarations.append(f"  __attribute__((noinline)) void {name}();\n")
         helpers.extend([f"void {cls}::{name}() {{\n", *inner, "}\n\n"])
-    if dispatch.options().pack_ports:
-        prepared = dispatch.pack_port_calls(cls, prepared)
+    prepared = dispatch.specialize_ports(cls, prepared, dispatch.options())
     return prepared, declarations, helpers
 
 

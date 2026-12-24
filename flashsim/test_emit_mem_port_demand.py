@@ -4,7 +4,8 @@ import subprocess
 
 import pytest
 
-from flashsim import reshard
+from flashsim import dispatch, reshard
+from flashsim.dispatch_plan import Plan
 from flashsim.emit import _outline_mem_stores, emit_cpp, split_dut_methods
 from flashsim.ir import AlwaysFF, Assign, BinOp, Const, Id, MemRead, MemWrite, Module, Signal
 
@@ -51,8 +52,10 @@ int main() {
 
 
 @pytest.mark.parametrize("packed", [False, True])
-def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path, monkeypatch, packed):
+@pytest.mark.parametrize("skip", [False, True])
+def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path, monkeypatch, packed, skip):
     monkeypatch.setenv("FLASHSIM_PACK_PORTS", str(int(packed)))
+    monkeypatch.setenv("FLASHSIM_SKIP_ZERO_ENABLES", str(int(skip)))
     compiler = shutil.which("c++")
     if not compiler:
         pytest.skip("C++ compiler unavailable")
@@ -68,6 +71,7 @@ def test_outlined_ports_read_preedge_memory_before_ordered_stores(tmp_path, monk
     header,parts = split_dut_methods(emit_cpp(mod),n_shards=2)
     assert "dut_mem_ports.cpp" in dict(parts)
     assert any("kPorts[port]" in text for _, text in parts) == packed
+    assert any("if (!_we_any && !(" in text for _, text in parts) == skip
     assert "dut_mem_stores.cpp" in dict(parts)
     assert "void _mem_port_63();" in header
     assert "void _mem_store_part_1();" in header
@@ -83,9 +87,10 @@ int main() {
   ManyPortsDut models[2]{};unsigned refs[2][4]={};
   for(unsigned i=0;i<100;i++) {
     auto &d=models[i%2];auto &expected=refs[i%2];
-    d.addr=(i/2)%4;d.en=i%5!=0;
+    d.addr=(i/2)%4;d.en=(i%13)>7;
     if(d.en)expected[d.addr]+=66;
     d.tick();
+    if(d._we_any!=d.en || d.__we0!=d.en || d.__we66!=d.en)return 101;
     for(unsigned j=0;j<4;j++)if(d.m[j]!=expected[j])return i+1;
   }
 }
@@ -95,7 +100,28 @@ int main() {
     subprocess.run([str(binary)],check=True)
 
 
-def test_outlined_stores_preserve_write_order_across_chunks(tmp_path):
+def test_zero_guard_requires_complete_pure_port_phase():
+    n = 65
+    flags = " | ".join(f"__we{i}" for i in range(n))
+    body = ["void D::_mem_prepare() {\n",
+            *(f"  __we{i} = (uint8_t)(enable{i%2});\n" for i in range(n)),
+            f"  if ({flags}) {{\n",
+            *(f"    if (__we{i}) _mem_port_{i}();\n" for i in range(n)),
+            "  }\n", f"  _we_any = ({flags}) ? 1u : 0u;\n", "}\n"]
+    guarded = dispatch.guard_zero_enables("D", body)
+    assert guarded[1:3] == ["  if (!_we_any && !((uint8_t)(enable0) |\n",
+                            "      (uint8_t)(enable1))) return;\n"]
+    assert guarded[3:] == body[1:]
+    for i, replacement in [(1, "  __we0 = (uint8_t)(compute());\n"),
+                           (2, "  __we1 = (uint8_t)(__we0);\n"),
+                           (4, "  compute();\n"), (-3, "  } else {log();}\n"),
+                           (-2, "  _we_any = 1;\n"), (-1, "  reset();\n")]:
+        invalid = body.copy()
+        invalid[i] = replacement
+        assert dispatch.guard_zero_enables("D", invalid) == invalid
+
+
+def test_outlined_stores_preserve_write_order_across_chunks(tmp_path, monkeypatch):
     compiler = shutil.which("c++")
     if not compiler:
         pytest.skip("C++ compiler unavailable")
@@ -111,7 +137,16 @@ def test_outlined_stores_preserve_write_order_across_chunks(tmp_path):
         always=AlwaysFF("clock", []), ports=["clock", "addr", "even", "odd", "old"],
         mem_writes=[MemWrite("m", Id("addr"), BinOp("+", Id("old"), Const(i)),
                              Id("odd_enabled" if i % 2 else "even_enabled")) for i in range(96)])
+    for name in ("FLASHSIM_SKIP_ZERO_ENABLES", "FLASHSIM_PACK_PORTS"):
+        monkeypatch.delenv(name, raising=False)
+    plain, original = split_dut_methods(emit_cpp(mod), n_shards=2)
+    monkeypatch.setenv("FLASHSIM_SKIP_ZERO_ENABLES", "1")
+    monkeypatch.setenv("FLASHSIM_PACK_PORTS", "1")
     header, parts = split_dut_methods(emit_cpp(mod), n_shards=2)
+    assert plain == header
+    plan = Plan("OrderedStoresDut")
+    assert dict(parts) == {name: plan.render(src, dispatch.options()) for name, src in original}
+    assert any("if (!_we_any && !(" in src for _, src in parts)
     assert "void _mem_store_part_2();" in header
     (tmp_path / "dut.h").write_text(header)
     sources = []
@@ -124,7 +159,8 @@ def test_outlined_stores_preserve_write_order_across_chunks(tmp_path):
 int main() {
   OrderedStoresDut d; unsigned expected[4] = {};
   for (unsigned i = 0; i < 256; ++i) {
-    d.addr = (i / 3) % 4; d.even = i & 1; d.odd = (i >> 1) & 1;
+    d.addr = (i / 3) % 4; d.even = (i % 9) == 2 || (i % 9) == 6;
+    d.odd = (i % 9) == 5 || (i % 9) == 6;
     if (d.odd) expected[d.addr] += 95;
     else if (d.even) expected[d.addr] += 94;
     d.tick();

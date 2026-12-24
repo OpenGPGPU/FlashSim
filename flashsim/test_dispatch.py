@@ -124,6 +124,18 @@ def test_dispatch_options_invalidate_reuse(monkeypatch):
         dispatch.options()
 
 
+def test_zero_enable_guard_is_opt_in_and_invalidates_reuse(monkeypatch):
+    name = "FLASHSIM_SKIP_ZERO_ENABLES"
+    monkeypatch.delenv(name, raising=False)
+    original = experiment._emit_options()
+    assert not original["skip_zero_enables"]
+    monkeypatch.setenv(name, "1")
+    assert experiment._emit_options() == dict(original, skip_zero_enables=True)
+    monkeypatch.setenv(name, "true")
+    with pytest.raises(ValueError, match=name):
+        dispatch.options()
+
+
 def test_unconditional_demand_dominates_only_later_calls():
     call = "    if (_eg4 != _pg[2]) _eager4();"
     inner = "  " + call

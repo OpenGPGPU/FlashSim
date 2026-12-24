@@ -64,8 +64,8 @@ class Plan:
                 raise ValueError(f"expected one split dispatch site: {site.strip()}")
             core = core.replace(site, "".join(line + "\n" for line in lines) + site)
 
-        if settings.pack_ports:
-            core = "".join(dispatch.pack_port_calls(self.cls, core.splitlines(keepends=True)))
+        if settings.pack_ports or settings.skip_zero_enables:
+            core = "".join(dispatch.specialize_ports(self.cls, core.splitlines(keepends=True), settings))
         selected = {i: self.eligible[i] for i in settings.passes if i in self.eligible}
         holds = {i: list(range(64*i, 64*i+64)) for i in settings.holds}
         # Method bodies lose two spaces when moved out of the class.
