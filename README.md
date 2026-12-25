@@ -510,7 +510,38 @@ wins in at least 75% of paired trials. Within 2% of the fastest eligible
 median, the listed order breaks ties. Preserve the report, measure on a
 different workload, and include build and training costs in the comparison.
 The result applies to these candidates, RTL, compiler, workload and host.
-Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py`.
+When one build must handle several workloads, supply one checked
+reference signature per input. Choose usage weights and a per-input
+slowdown limit before calibration. For example, a development loop might
+run eight short probes per render.
+
+```python
+from flashsim.autotune import calibrate_suite, select_suite
+
+labels = ["default", "packed", "guarded", "banks"]
+expected = {"probe": probe_signature, "render": render_signature}
+report = calibrate_suite(labels, run_checked_workload, expected, rounds=8,
+                         weights={"probe": 8, "render": 1}, max_slowdown=0.02)
+selected = report["choice"]["selected"]
+blocked = report["choice"]["blocked"]
+```
+
+The callback takes `(candidate, workload)` and returns the same fields
+as the single-input harness. The workload order rotates between blocks.
+For every candidate the tuner sums weighted durations within each block,
+then applies the original median, win and tie rules to those totals.
+A candidate is ineligible if any calibration input exceeds the fallback
+median by more than the specified fraction. A small weight does not
+remove this check. Equal weights and a 2% limit are the defaults.
+The limit describes the measured medians, with no guarantee on unseen
+inputs or individual runs.
+
+To recompute a choice, call `select_suite(labels, report["workloads"],
+expected, weights=..., max_slowdown=...)`. Use matching block and
+candidate schedules across all inputs. Evaluate the frozen choice on
+independent traffic and keep those observations out of calibration.
+
+Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py flashsim/test_workloads.py`.
 
 ### Compilation controls
 
