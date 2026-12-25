@@ -541,7 +541,41 @@ expected, weights=..., max_slowdown=...)`. Use matching block and
 candidate schedules across all inputs. Evaluate the frozen choice on
 independent traffic and keep those observations out of calibration.
 
-Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py flashsim/test_workloads.py`.
+### Stop when the calibration choice is fixed
+
+For expensive simulations, declare the full number of blocks up front.
+The optional `budget` module uses the same trial interface and policy.
+
+```python
+from flashsim import budget
+
+report = budget.calibrate(labels, run_checked_workload, expected, rounds=16,
+                          weights={"probe": 8, "render": 1})
+decision = report["decision"]
+selected = decision["selected"]
+blocks_run = decision["blocks"]
+assert decision == budget.certify(labels, report["workloads"], expected,
+                                  rounds=16, weights=report["weights"])
+```
+
+The tuner examines balanced prefixes of at least four blocks. If there
+are `m` blocks left, the final win count lies between the observed wins
+and that count plus `m`. The median is monotone in every duration. Giving
+the remaining observations their lower and upper bounds of zero and
+infinity therefore bounds each final median, including weighted totals.
+The tuner checks the slowdown limit, wins, median improvement and the
+ordered 2% tie rule over these bounds. It returns early only if every
+valid completion would pick the same label. Otherwise it runs another
+rotation and eventually calls the full selector at the declared horizon.
+
+`certify` returns an undecided result on an inconclusive prefix. Its
+`possible` and `certain` lists bound **eligibility** for the final ranking.
+A short run establishes neither the unseen work signatures nor the final
+timings. Keep correctness checks on each executed trial and report
+performance on separate, complete test inputs. Use `calibrate_suite` when
+all trials must execute or all medians must be measured.
+
+Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py flashsim/test_budget.py flashsim/test_workloads.py`.
 
 ### Compilation controls
 
