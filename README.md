@@ -615,6 +615,31 @@ or insufficient coverage. This is a conditional statement about the
 recorded schedule only. Validate the selected policy on the live system
 and check its data separately.
 
+For finite lists of strictly increasing gaps, include
+`flashsim/polling_sweep.hpp`. `Method::prefix` shares the first check
+and its following status reads. Each branch then runs independently to
+completion, without assuming that the completion bit stays set.
+`Method::merge` uses the state comparison above. `Method::automatic`
+estimates their transition counts using the first success in an
+all-check recording as a cost hint. Pass zero for an unknown hint.
+
+```cpp
+auto batch = sweep(snapshot, slots.size(), gaps, independent_clocks,
+                   Method::automatic, first_observed, step, same_state);
+if (batch) {
+    for (std::size_t i = 0; i < gaps.size(); ++i)
+        record(gaps[i], batch->positions[i]);
+} else {
+    for (auto gap : gaps) run_full_trial(gap);
+}
+```
+
+The hint affects the choice of method only. Both methods simulate the
+required histories or reject the entire batch. `batch->used` identifies
+the selected method. The estimate ignores state-copy and comparison
+costs. Measure both fixed methods on representative recordings before
+relying on it for performance.
+
 Run `python3 -m pytest flashsim/test_polling.py` to exercise the header.
 
 ### Compilation controls

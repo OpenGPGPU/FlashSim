@@ -9,7 +9,7 @@ import subprocess
 def test_polling(tmp_path):
     source = tmp_path / "check.cpp"
     source.write_text(r"""
-#include "flashsim/polling.hpp"
+#include "flashsim/polling_sweep.hpp"
 #include <cassert>
 #include <functional>
 using namespace flashsim::polling;
@@ -63,6 +63,48 @@ int main() {
         return Read{true, ready};
     });
 
+    calls = 0;
+    const std::vector<std::size_t> short_list{0, 2, 5};
+    auto result = sweep(seed, 8, short_list, false, Method::automatic, 3, fixed, eq);
+    assert(result && result->used == Method::prefix && calls == 10);
+    assert((result->positions == std::vector<std::size_t>{3, 4, 7}));
+    // If the first check succeeds no second check is needed, even at SIZE_MAX.
+    auto immediate = [](auto&, auto, auto) { return Read{true, true}; };
+    result = sweep(seed, 1, {0, max}, false, Method::prefix, 0, immediate, eq);
+    assert(result && (result->positions == std::vector<std::size_t>{1, 1}));
+    calls = 0;
+    for (auto m : {Method::prefix, Method::merge, Method::automatic}) {
+        assert(!sweep(seed, 8, short_list, true, m, 3, fixed, eq));
+        assert(!sweep(seed, 8, {}, false, m, 3, fixed, eq));
+        assert(!sweep(seed, 8, {1, 1}, false, m, 3, fixed, eq));
+        assert(!sweep(seed, 8, {2, 1}, false, m, 3, fixed, eq));
+        assert(!sweep(seed, 0, {0}, false, m, 3, fixed, eq));
+    }
+    assert(!calls);
+    assert(!sweep(seed, 8, {max}, false, Method::automatic, max, fixed, eq));
+    assert(!sweep(seed, 6, short_list, false, Method::prefix, 3, fixed, eq));
+    assert(!sweep(seed, 2, {0}, false, Method::prefix, 3, fixed, eq));
+    for (unsigned bad = 0; bad < 7; ++bad) {
+        auto mismatch = [&](unsigned& s, std::size_t i, Role op) {
+            auto v = fixed(s, i, op);
+            v.consistent = i != bad;
+            return v;
+        };
+        assert(!sweep(seed, 8, short_list, false, Method::prefix, 3, mismatch, eq));
+    }
+    std::vector<std::size_t> many;
+    for (unsigned k = 0; k < 32; ++k) many.push_back(k);
+    auto slow = [](unsigned& s, std::size_t i, Role op) {
+        s = op == Role::check;
+        return Read{true, i >= 23};
+    };
+    // Deliberately wrong hints select either method. Neither changes the answer.
+    auto merged = sweep(seed, 128, many, false, Method::automatic, 32, slow, eq);
+    auto prefix = sweep(seed, 128, many, false, Method::automatic, 1, slow, eq);
+    assert(merged && prefix && merged->used == Method::merge && prefix->used == Method::prefix);
+    assert(merged->positions == prefix->positions && merged->positions.front() == 24);
+    assert(merged->positions.back() == 33 && seed == 0);
+
     // All three-state machines with two input symbols and a ready bit
     // per state gated by a two-slot latency. Enumerate *every* history
     // for accepted machines, including histories after a successful read.
@@ -76,6 +118,19 @@ int main() {
                 s = next[2*s + (op == Role::heartbeat)];
                 return Read{true, ready};
             };
+            // Prefix sharing also works without the single-threshold property.
+            std::vector<std::size_t> exact;
+            for (unsigned k = 0; k < 4; ++k) {
+                unsigned s = seed;
+                for (unsigned j = 0; j < 6; ++j) {
+                    const bool check = (j % (1+k)) == 0;
+                    const Read v = step(s, j, check ? Role::check : Role::heartbeat);
+                    if (check && v.ready) { exact.push_back(j+1); break; }
+                }
+            }
+            auto only_prefix = sweep(seed, 6, {0,1,2,3}, false, Method::prefix, 0, step, eq);
+            assert(only_prefix.has_value() == (exact.size() == 4));
+            if (only_prefix) assert(only_prefix->positions == exact);
             r = certify(seed, 6, 3, false, step, eq);
             if (r.stop != Stop::complete) { assert(!r.position(0)); continue; }
             ++accepted;
@@ -87,15 +142,8 @@ int main() {
                     if (check) assert(v.ready == (j + 1 >= r.first));
                 }
             }
-            for (unsigned k = 0; k < 4; ++k) {
-                unsigned s = seed, pos = 0;
-                for (unsigned j = 0; j < 6; ++j) {
-                    const bool check = (j % (1+k)) == 0;
-                    const Read v = step(s, j, check ? Role::check : Role::heartbeat);
-                    if (check && v.ready) { pos = j + 1; break; }
-                }
-                assert(pos && r.position(k) == pos);
-            }
+            assert(exact.size() == 4);
+            for (unsigned k = 0; k < 4; ++k) assert(r.position(k) == exact[k]);
         }
     }
     assert(accepted && accepted < 729*8);
