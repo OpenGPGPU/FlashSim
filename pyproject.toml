@@ -10,3 +10,6 @@ flashsim = "flashsim.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["flashsim*"]
+
+[tool.setuptools.package-data]
+flashsim = ["polling.hpp"]

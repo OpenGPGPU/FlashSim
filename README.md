@@ -577,6 +577,46 @@ all trials must execute or all medians must be measured.
 
 Run `python3 -m pytest flashsim/test_eager_batch.py flashsim/test_autotune.py flashsim/test_budget.py flashsim/test_workloads.py`.
 
+### Reusing read positions across polling policies
+
+Include `flashsim/polling.hpp` in a C++17 replay harness. A driver first
+checks a sticky completion bit. After each unsuccessful check it issues
+`k` other reads whose results it discards. To evaluate many values of `k`
+on a common finite input schedule, start just before the first check.
+
+```cpp
+using namespace flashsim::polling;
+auto result = certify(snapshot, slots.size(), max_k, independent_clocks,
+                      step, same_state);
+for (auto k : candidates) {
+    if (auto position = result.position(k)) record(k, *position);
+    else run_full_trial(k);
+}
+```
+
+`step(State&, size_t index, Role) -> Read` runs the whole zero-based read
+slot, including clock service. Branch only on the register address.
+Set `consistent` only after checking every effect that can change later
+inputs against the recording, including handshakes, interrupt effects,
+memory requests and timing. The result of `Role::heartbeat` is discarded.
+Use independent, deterministic copies with no external side effects.
+`same_state` must imply identical future behavior, including memory and
+any bridge state left free by the recording. Pointer identity or comparing
+a subset of outputs is insufficient. Set `independent_clocks` whenever
+service can advance between reads, even on a trace with no such events.
+
+The check admits at most two states per position, one per last address.
+Both predecessors must agree on a check's ready bit and reach equal
+successors for each given next address. This costs at most four complete
+read transitions per position. It can cost more than separate replays for
+small sweeps. `position` returns the one-based first successful read,
+counting both kinds of read. It returns an empty optional on rejection
+or insufficient coverage. This is a conditional statement about the
+recorded schedule only. Validate the selected policy on the live system
+and check its data separately.
+
+Run `python3 -m pytest flashsim/test_polling.py` to exercise the header.
+
 ### Compilation controls
 
 Set `FLASHSIM_SHARD_OPT=-O0`/`-O1` for a quick multi-CU smoke build; the default is
