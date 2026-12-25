@@ -862,6 +862,40 @@ Omitting `--direct-only` also specializes indirect calls with a switch.
 Include the unguarded control in calibration because extra branches,
 code size and profile collection can outweigh the avoided work.
 
+### Reusing write enables across a commit
+
+For a split design with many memory write ports, the prepare step
+already knows which groups of ports will write. Carry one bit for each
+32-port group in a local variable until the store step. This avoids
+scanning every enable again after committing registers. It also avoids
+writing zeros to inactive groups when the previous edge had no writes.
+The first preparation after a write refreshes every group so that no
+old enable can survive.
+
+Use the isolated dispatcher and its matching, trusted helper directory.
+The input can use the ordinary port calls or `FLASHSIM_PACK_PORTS=1`.
+A prior stable-output specialization is compatible.
+
+```sh
+python3 -m flashsim.store_banks model/dut_0.cpp model banks.cpp
+```
+
+Build `banks.cpp` in place of `dut_0.cpp`. The helper directory must
+contain the original `dut.h` and `dut_stable.cpp`. The tool checks the
+bulk zero constructor, the complete preparation and store layouts and
+the intervening commit sequence. It requires 64 to 2,048 simple loads
+from byte fields. Leave `FLASHSIM_SKIP_ZERO_ENABLES` unset for this comparison.
+Unsupported shapes raise an error without replacing any files.
+
+Each edge snapshots all enables before the first address or data
+calculation. Calls and stores preserve port order, including multiple
+writes to one address. This relies on the generated helpers leaving
+the enable scratch fields untouched. The class layout and other
+translation units are unchanged. This option adds branches and a
+second copy of preparation code. Compare the result with the existing
+dispatcher on the same stimulus and confirm both state and timing
+before adopting it.
+
 ### Commit invalidations
 
 Dense immutable commit-invalidation lists use predecoded eight/four-cell blocks
