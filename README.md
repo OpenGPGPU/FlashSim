@@ -820,6 +820,48 @@ translation unit boundaries can change inlining and code placement.
 Changing the model, a helper, the grouping or the header requires a new
 plan. Changing compiler flags may also require rebuilding the other objects.
 
+### Skipping stable combinational outputs
+
+For a split model with a pass table, try a second specialization after
+choosing the dispatch order. The tool reads the trusted, unmodified
+`dut.h` and `dut_*.cpp` files in the same directory. Each invocation
+writes a new replacement for `dut_0.cpp` outside that directory. Compile
+and link each replacement with the matching header and other objects.
+The default emitter and scheduler are unchanged.
+
+```sh
+python3 -m flashsim.stable_dispatch model sample.cpp --instrument
+# Link sample.cpp in place of dut_0.cpp. Run a single-threaded training
+# replay to normal exit, redirecting stderr to sample.log.
+python3 -m flashsim.stable_dispatch model check.cpp --profile sample.log --direct-only --verify
+python3 -m flashsim.stable_dispatch model fast.cpp --profile sample.log --direct-only
+```
+
+The training run counts how often each input and old output is zero,
+one, or equal to its first value. The compiler uses these frequencies
+to propose constants. For example, when a mux selects zero, its data
+input can be ignored. The compiler must derive every output using the
+remaining input facts. The runtime tests those facts **and** every old
+output after the usual pending and generation updates. A mismatch runs
+the entire original computation. This only applies to recognized scalar
+assignments whose wakeups are conditional on output changes. It never
+advances the clock or coalesces device requests.
+
+Use the verification build on independent traffic. It runs every body,
+aborts if a predicted stable output changes and prints per-slot visits
+and hits on stderr at thread exit. In the timed build, a hit skips the
+body. Compare edge values and final state against the original model.
+Reprofile after changing the model or schedule.
+
+The defaults require 3,500 visits, at most ten comparisons and an
+estimated hit fraction of at least 0.80. The estimate subtracts the sum
+of individual miss fractions from one. It only ranks candidates on the
+training workload. Adjust `--min-calls`, `--max-checks`, `--coverage`
+and `--min-bytes` (generated body length) for a different design.
+Omitting `--direct-only` also specializes indirect calls with a switch.
+Include the unguarded control in calibration because extra branches,
+code size and profile collection can outweigh the avoided work.
+
 ### Commit invalidations
 
 Dense immutable commit-invalidation lists use predecoded eight/four-cell blocks
