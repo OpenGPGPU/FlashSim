@@ -640,7 +640,30 @@ the selected method. The estimate ignores state-copy and comparison
 costs. Measure both fixed methods on representative recordings before
 relying on it for performance.
 
-Run `python3 -m pytest flashsim/test_polling.py` to exercise the header.
+A long read may have an early response followed by many clock edges.
+With `flashsim/polling_split.hpp`, try merging equivalent states as
+soon as the response is known.
+
+```cpp
+auto result = flashsim::polling::certify_split(
+    snapshot, slots.size(), max_k, independent_clocks,
+    issue_and_check_response, check_remaining_clocks, same_state);
+```
+
+`issue_and_check_response(state, index, role)` returns `Read`.
+`check_remaining_clocks(state, index, role)` returns a boolean indicating
+whether the remaining effects match the schedule. Each callback advances
+its own portion of a slot. For a given next read, equal states after the
+response allow a single execution of the remaining clocks. If they
+differ, both paths run through the end of the slot and are compared
+there. Include pending memory, bridge state and progress within the slot
+in equality unless they are fixed by the validated inputs and effects.
+Both callbacks must operate on independent copies. Preserve the response
+check even if the successor states agree. Extra comparisons can be
+expensive if reads are short or if their states converge late.
+
+Run `python3 -m pytest flashsim/test_polling.py flashsim/test_polling_split.py`
+to exercise the headers.
 
 ### Compilation controls
 
