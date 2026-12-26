@@ -2541,6 +2541,15 @@ def _signed_cast(code: str, width: int) -> str:
     )
 
 
+def _slice_value(shifted: str, width: int) -> str:
+    # A scalar source can be unsigned __int128. A 64-bit slice needs
+    # truncation even when consumed inline, before a parent comparison.
+    if width == 64:
+        return f"((uint64_t)({shifted}))"
+    mask = mask_expr(width)
+    return f"(({shifted}) & {mask})" if mask else f"({shifted})"
+
+
 def emit_expr(expr: Expr, sigs: dict[str, Signal]) -> str:
     if isinstance(expr, Id):
         return expr.name
@@ -2586,13 +2595,12 @@ def emit_expr(expr: Expr, sigs: dict[str, Signal]) -> str:
         src = emit_expr(expr.a, sigs)
         if isinstance(expr.a, Id) and expr.a.name in sigs and is_wide(sigs[expr.a.name].width):
             return _load_bits(expr.a.name, expr.low, expr.width)
-        mask = mask_expr(expr.width)
         if expr.low:
             src_w = _expr_width(expr.a, sigs)
             shifted = _shift_call(">>", src, f"{expr.low}u", src_w)
         else:
             shifted = src
-        return f"(({shifted}) & {mask})" if mask else f"({shifted})"
+        return _slice_value(shifted, expr.width)
     if isinstance(expr, Concat):
         total = sum(_expr_width(part, sigs) for part in expr.parts)
         acc = _zero_lit(total)
@@ -5125,10 +5133,7 @@ def _emit_narrow_from_wide(
             return
         src = _bind_narrow(expr.a, aw, cached, sigs, lines, indent, scratch)
         shifted = _shift_call(">>", src, f"{expr.low}u", aw)
-        mask = mask_expr(expr.width)
-        lines.append(
-            f"{sp}{dest} = ({ty})({shifted} & {mask});" if mask else f"{sp}{dest} = ({ty})({shifted});"
-        )
+        lines.append(f"{sp}{dest} = ({ty}){_slice_value(shifted, expr.width)};")
         return
     if isinstance(expr, BinOp) and expr.op in {"<<", ">>"}:
         aw = _expr_width(expr.a, sigs)

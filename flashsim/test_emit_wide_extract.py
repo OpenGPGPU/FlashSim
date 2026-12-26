@@ -1,11 +1,47 @@
-"""A slice wider than a uint64_t must retain its upper bits."""
+"""Scalar and limb-backed slices must have exactly their declared width."""
 
 from __future__ import annotations
 
 import subprocess
 
 from flashsim.emit import emit_cpp
-from flashsim.ir import AlwaysFF, Extract, Id, Module, NbAssign, Signal
+from flashsim.ir import AlwaysFF, Assign, BinOp, Const, Extract, Id, Module, NbAssign, Signal
+
+
+def test_64_bit_slice_discards_upper_bits_before_comparison(tmp_path) -> None:
+    # A 64-bit destination would hide the bug. Compare the slice inline, as
+    # in the low-word occupancy check of an 82-bit priority encoder.
+    signals = {
+        "clock": Signal("clock", 1, "input"),
+        "bits": Signal("bits", 82, "input"),
+        "low": Signal("low", 1, "output"),
+        "shifted": Signal("shifted", 1, "output"),
+    }
+    mod = Module(
+        name="SliceFlags",
+        signals=signals,
+        assigns=[Assign(name, BinOp("!=", Extract(Id("bits"), offset, 64), Const(0, 64)))
+                 for name, offset in (("low", 0), ("shifted", 17))],
+        always=AlwaysFF("clock", []),
+        ports=list(signals),
+    )
+    (tmp_path / "dut.h").write_text(emit_cpp(mod))
+    (tmp_path / "check.cpp").write_text("""
+#include "dut.h"
+int main() {
+  SliceFlagsDut d;
+  for (int bit = 0; bit < 82; ++bit) {
+    d.bits = (unsigned __int128)1 << bit;
+    d.poke_inputs();
+    d.eval_low();
+    d.eval_shifted();
+    if (d.low != (bit < 64)) return 1;
+    if (d.shifted != (bit >= 17 && bit < 81)) return 2;
+  }
+}
+""")
+    subprocess.run(["c++", "-std=c++17", "check.cpp", "-o", "check"], cwd=tmp_path, check=True)
+    subprocess.run(["./check"], cwd=tmp_path, check=True)
 
 
 def test_75_bit_slice_from_wide_register(tmp_path) -> None:
